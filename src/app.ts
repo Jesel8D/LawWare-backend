@@ -22,6 +22,7 @@ import { getPreregistration, linkVerifiedRegistration, saveDecisions, startPrere
 import * as admin from './modules/administration/academic.js';
 import * as adminUsers from './modules/administration/users.js';
 import * as adminDilemmas from './modules/administration/dilemmas.js';
+import { mapDilemmaFailure } from './modules/dilemmas/application/map-dilemma-failure.js';
 
 type Dependencies = { authPool?: pg.Pool; appPool?: pg.Pool; progressPool?: pg.Pool; privacyPool?: pg.Pool; editorPool?: pg.Pool; userAdminPool?: pg.Pool; oidcFetch?: typeof fetch; logger?: SecurityLogger };
 
@@ -39,7 +40,7 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
   app.use(helmet());
   app.use(cors({ origin(origin, callback) { callback(null, !!origin && config.corsOrigins.includes(origin)); } }));
   app.use(express.json({ limit: '32kb' }));
-  app.get('/health', (_req, res) => { res.json({ status: 'ok', ...(config.nodeEnv === 'development' ? { lab: config.integratedLab ? 'integrado' : config.dilemmaLab ? 'usuarios-dilemas' : config.editorDatabaseUrl ? 'administracion' : config.privacyDatabaseUrl ? 'registro' : 'academico' } : {}) }); });
+  app.get('/health', (_req, res) => { res.json({ status: 'ok', ...(config.nodeEnv === 'development' ? { lab: config.registrationOpen || config.integratedLab ? 'integrado' : config.dilemmaLab ? 'usuarios-dilemas' : config.editorDatabaseUrl ? 'administracion' : config.privacyDatabaseUrl ? 'registro' : 'academico' } : {}) }); });
   app.use('/api/v1', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   if (config.auth) {
     app.use('/api/v1', createAuth0Api({ domain: config.auth.domain, audience: config.auth.audience,
@@ -120,39 +121,45 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
   };
   app.get('/api/v1/dilemmas',...protectedRoute,async(_req,res)=>{if(!config.dilemmaLab)throw new HttpError(503,'DILEMMA_NOT_AVAILABLE');res.json({items:await appTransaction(res,async c=>{await requireCapability(c,'DILEMMA_READ');return (await c.query('SELECT id_dilema_version,titulo,descripcion FROM lawware.v_dilemas_publicados ORDER BY titulo LIMIT 100')).rows;})});});
   app.post('/api/v1/dilemmas/:id/start',...protectedRoute,async(req,res)=>{const id=uuid(req.params.id as string);res.json(await dilemmaTx(res,'DILEMMA_RESPOND',async c=>{try{const r=await c.query('SELECT lawware.fn_dilema_iniciar($1) AS id',[id]);return (await c.query('SELECT lawware.fn_dilema_leer($1) AS datos',[r.rows[0].id])).rows[0].datos;}catch(e){if(typeof e==='object'&&e!==null&&'code' in e&&e.code==='P0001')throw new HttpError(404,'NOT_FOUND');throw e;}}));});
-  app.get('/api/v1/dilemmas/sessions/:id',...protectedRoute,async(req,res)=>{const id=uuid(req.params.id as string);res.json(await dilemmaTx(res,'DILEMMA_READ',async c=>{try{return (await c.query('SELECT lawware.fn_dilema_leer($1) AS datos',[id])).rows[0].datos;}catch(e){if(typeof e==='object'&&e!==null&&'code' in e&&e.code==='P0001')throw new HttpError(404,'NOT_FOUND');throw e;}}));});
-  app.post('/api/v1/dilemmas/sessions/:id/decisions',...protectedRoute,async(req,res)=>{const id=uuid(req.params.id as string);const data=input(z.object({opcion:z.string().uuid(),secuencia:z.number().int().min(1).max(1000)}).strict(),req.body);res.json(await dilemmaTx(res,'DILEMMA_RESPOND',async c=>{try{await c.query('SELECT lawware.fn_dilema_decidir($1,$2,$3)',[id,data.opcion,data.secuencia]);return (await c.query('SELECT lawware.fn_dilema_leer($1) AS datos',[id])).rows[0].datos;}catch(e){if(typeof e==='object'&&e!==null&&'code' in e&&e.code==='P0001')throw new HttpError(409,'OPERATION_CONFLICT');throw e;}}));});
+  app.get('/api/v1/dilemmas/sessions/:id',...protectedRoute,async(req,res)=>{const id=uuid(req.params.id as string);res.json(await dilemmaTx(res,'DILEMMA_READ',async c=>{try{return (await c.query('SELECT lawware.fn_dilema_leer($1) AS datos',[id])).rows[0].datos;}catch(e){mapDilemmaFailure(e,404);}}));});
+  app.post('/api/v1/dilemmas/sessions/:id/decisions',...protectedRoute,async(req,res)=>{const id=uuid(req.params.id as string);const data=input(z.object({opcion:z.string().uuid(),secuencia:z.number().int().min(1).max(1000)}).strict(),req.body);res.json(await dilemmaTx(res,'DILEMMA_RESPOND',async c=>{try{await c.query('SELECT lawware.fn_dilema_decidir($1,$2,$3)',[id,data.opcion,data.secuencia]);return (await c.query('SELECT lawware.fn_dilema_leer($1) AS datos',[id])).rows[0].datos;}catch(e){mapDilemmaFailure(e,409);}}));});
   app.get('/api/v1/privacy/notices/current', async (req, res) => {
+    if (config.nodeEnv === 'production') throw new HttpError(503, 'PRIVACY_NOTICE_NOT_APPROVED');
     if (!config.privacyDatabaseUrl || !deps.privacyPool) throw new HttpError(503, 'PRIVACY_NOT_AVAILABLE');
     const type = z.enum(['INTEGRAL', 'SIMPLIFICADO', 'CORTO']).safeParse(req.query.type);
     if (!type.success) throw new HttpError(400, 'INVALID_INPUT');
-    res.json(await currentNotice(deps.privacyPool, type.data));
+    const notice = await currentNotice(deps.privacyPool, type.data);
+    res.json({ ...notice, entorno: 'DESARROLLO_LOCAL', pendientes_despliegue: ['proveedores', 'entidades_contractuales', 'regiones_efectivas', 'subencargados', 'transferencias'] });
   });
   const labPool = () => { if (!config.privacyDatabaseUrl || !deps.privacyPool) throw new HttpError(503, 'PRIVACY_NOT_AVAILABLE'); return deps.privacyPool; };
   app.get('/api/v1/privacy/lab/readiness',async(_req,res)=>{
-    if(!config.integratedLab || !config.auth || !deps.authPool || !deps.privacyPool || !deps.editorPool || !deps.userAdminPool || !deps.appPool || !deps.progressPool)throw new HttpError(503,'PRIVACY_NOT_AVAILABLE');
-    const pools:[pg.Pool,RuntimeRole][]=[[deps.authPool,'lawware_auth_service'],[deps.privacyPool,'lawware_privacy_service'],[deps.editorPool,'lawware_editor_service'],[deps.userAdminPool,'lawware_admin_service'],[deps.appPool,'lawware_app'],[deps.progressPool,'lawware_progress_service']];
+    if(!config.registrationOpen || !config.auth || !deps.authPool || !deps.privacyPool || !deps.appPool || !deps.progressPool)throw new HttpError(503,'PRIVACY_NOT_AVAILABLE');
+    const pools:[pg.Pool,RuntimeRole][]=[[deps.authPool,'lawware_auth_service'],[deps.privacyPool,'lawware_privacy_service'],[deps.appPool,'lawware_app'],[deps.progressPool,'lawware_progress_service']];
     for(const [pool,role] of pools){const c=await pool.connect();try{await assertRuntimeRole(c,role);}finally{c.release();}}
-    const notice=await currentNotice(deps.privacyPool,'INTEGRAL');
-    if(!notice.finalidades.some((p:{requiere_consentimiento:boolean})=>p.requiere_consentimiento))throw new HttpError(503,'PRIVACY_NOT_AVAILABLE');
-    const c=await deps.userAdminPool.connect();try{const r=await c.query("SELECT to_regprocedure('lawware.fn_admin_activar_sintetico(uuid)') IS NOT NULL AS available");if(!r.rows[0]?.available)throw new HttpError(503,'PRIVACY_NOT_AVAILABLE');}finally{c.release();}
+    for (const type of ['SIMPLIFICADO','INTEGRAL'] as const) {
+      await currentNotice(deps.privacyPool,type);
+    }
+    const c=await deps.privacyPool.connect();try{const r=await c.query("SELECT to_regprocedure('lawware.fn_completar_registro_academico(uuid,uuid,text)') IS NOT NULL AS available");if(!r.rows[0]?.available)throw new HttpError(503,'PRIVACY_NOT_AVAILABLE');}finally{c.release();}
     res.json({estado:'DISPONIBLE'});
   });
   const labToken = (req: express.Request) => { const token = req.header('X-Lab-Session'); if (!token) throw new HttpError(400, 'INVALID_INPUT'); return token; };
   app.post('/api/v1/privacy/lab/presentation', async (req, res) => {
+    if (!config.registrationOpen) throw new HttpError(503, 'REGISTRATION_NOT_AVAILABLE');
     const data = z.object({ tipo: z.enum(['INTEGRAL','SIMPLIFICADO','CORTO']) }).strict().safeParse(req.body);
     if (!data.success) throw new HttpError(400, 'INVALID_INPUT');
     const ip = req.socket.remoteAddress;
     if (!ip) throw new HttpError(503, 'PRIVACY_NOT_AVAILABLE');
     res.json(await startPreregistration(labPool(), labToken(req), data.data.tipo, ip));
   });
-  app.get('/api/v1/privacy/lab/session', async (req, res) => { res.json(await getPreregistration(labPool(), labToken(req))); });
+  app.get('/api/v1/privacy/lab/session', async (req, res) => { if (!config.registrationOpen) throw new HttpError(503, 'REGISTRATION_NOT_AVAILABLE'); res.json(await getPreregistration(labPool(), labToken(req))); });
   app.post('/api/v1/privacy/lab/decisions', async (req, res) => {
+    if (!config.registrationOpen) throw new HttpError(503, 'REGISTRATION_NOT_AVAILABLE');
     const data = z.object({ decisiones: z.array(z.object({ id: z.string().uuid(), aceptada: z.boolean() }).strict()).max(100) }).strict().safeParse(req.body);
     if (!data.success) throw new HttpError(400, 'INVALID_INPUT');
     res.json(await saveDecisions(labPool(), labToken(req), data.data.decisiones));
   });
   app.post('/api/v1/privacy/lab/link', authenticate(config), async (req, res) => {
+    if (!config.registrationOpen) throw new HttpError(503, 'REGISTRATION_NOT_AVAILABLE');
     const privacyPool = labPool();
     if (!deps.authPool) throw new HttpError(503, 'IDENTITY_STORE_UNAVAILABLE');
     res.json(await linkVerifiedRegistration(deps.authPool, privacyPool, res.locals.verifiedSub as string, labToken(req), {
@@ -160,6 +167,7 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
     }));
   });
   app.get('/api/v1/privacy/lab/account', authenticate(config), async (_req, res) => {
+    if (!config.registrationOpen) throw new HttpError(503, 'REGISTRATION_NOT_AVAILABLE');
     labPool();
     if (!deps.authPool) throw new HttpError(503, 'IDENTITY_STORE_UNAVAILABLE');
     const user = await findByAuth0Sub(deps.authPool, res.locals.verifiedSub as string, { requestId: res.locals.requestId as string, correlationId: res.locals.correlationId as string, service: 'lawware-auth' });

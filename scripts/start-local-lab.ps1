@@ -45,6 +45,7 @@ if ($Servicio -eq 'todo') {
 $env:NODE_ENV='development'
 $env:LAWWARE_LAB_ENV=$Entorno
 $env:LAWWARE_PRIVACY_LAB=if ($Entorno -in @('registro','integrado')) {'1'} else {'0'}
+$env:LAWWARE_OPEN_ACADEMIC_REGISTRATION=if ($Entorno -eq 'integrado') {'1'} else {'0'}
 $env:LAWWARE_ADMIN_LAB=if ($Entorno -in @('administracion','usuarios-dilemas','integrado')) {'1'} else {'0'}
 $env:LAWWARE_DILEMMA_LAB=if ($Entorno -in @('usuarios-dilemas','integrado')) {'1'} else {'0'}
 $env:LAWWARE_DEMO='0'
@@ -52,6 +53,9 @@ $env:LAWWARE_DEMO='0'
 if ($Servicio -eq 'frontend') {
   Set-Location (Join-Path $root 'LawWare-frontend')
   $env:LAWWARE_BACKEND_URL='http://127.0.0.1:3001'
+  $env:LAWWARE_PRIVACY_LAB=if ($Entorno -in @('registro','integrado')) {'1'} else {'0'}
+  $env:LAWWARE_OPEN_ACADEMIC_REGISTRATION=if ($Entorno -eq 'integrado') {'1'} else {'0'}
+  $env:LAWWARE_LAB_ENV=$Entorno
   Write-Host "Frontend: $Entorno (http://localhost:3000). Asegúrese de que el backend esté activo en http://127.0.0.1:3001."
   & npm.cmd run dev -- --hostname localhost --port 3000
   exit $LASTEXITCODE

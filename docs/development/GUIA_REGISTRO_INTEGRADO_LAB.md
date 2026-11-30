@@ -1,60 +1,46 @@
-# Registro integrado: demostración local
+# MVP integrado: laboratorio local
 
-Solo datos sintéticos; no habilitar para usuarios reales. El aviso y la política de activación no son definitivos. La candidata 03 sigue pendiente; la 04 no es necesaria para este recorrido ni se instaló en este laboratorio. No modificar la base académica anterior. El clúster es compartido: no detener PostgreSQL mientras otros laboratorios lo necesiten.
+Este procedimiento usa únicamente contenido y cuentas sintéticas. No habilita usuarios reales ni valida producción. El aviso es de prueba, las reglas institucionales de activación siguen pendientes y las propuestas SQL 03, 06, 07 y 08 no forman parte del SQL canónico v2.1.
 
-El laboratorio conservado es `lawware_backend_test_72606d5cff36` en el clúster local de `_local/temporary/pg-local`, puerto 55439. Verificar con `& 'C:\Program Files\PostgreSQL\17\bin\pg_ctl.exe' status -D '..\_local\temporary\pg-local'` desde el backend. Si está detenido y no hay otro servidor en el puerto, iniciar explícitamente desde ese directorio con `& 'C:\Program Files\PostgreSQL\17\bin\pg_ctl.exe' start -D '..\_local\temporary\pg-local' -l '..\_local\temporary\pg-integrated-start.log' -o '-p 55439 -h 127.0.0.1'`. No ejecutar los scripts que eliminan bases para preparar la demostración.
+## Laboratorio conservado
 
-Detener solamente los procesos anteriores de backend y frontend que ocupen los puertos 3001 y 3000, y abrir dos terminales PowerShell nuevas. Se conservan los archivos de entorno existentes. En el backend:
+La base integrada existente es `lawware_admin_lab_b1069194a4ee`, en el clúster local `_local/temporary/pg-local`, PostgreSQL 17.11, puerto 55439. En esta tarea no se creó ni eliminó ninguna base. Se conserva aparte `lawware_dev_synthetic_592521a650e0`, que mantiene sus identidades y avances anteriores. El catálogo académico transferido contiene 8 módulos y 29 lecciones/versiones; no se transfirieron cuentas, evidencias, decisiones ni avances.
 
-```powershell
-Set-Location 'C:\Users\moren\Documents\LawWare\LawWare-backend'
-$env:NODE_ENV='development'
-$env:HOST='127.0.0.1'
-$env:PORT='3001'
-$env:LAWWARE_PRIVACY_LAB='1'
-$suffix='72606d5cff36'
-$db='lawware_backend_test_'+$suffix
-foreach ($kind in @('auth','app','progress','privacy')) {
-  $var=($kind.ToUpper()+'_DATABASE_URL')
-  $envValue='postgresql://lw_int_'+$kind+'_'+$suffix+'@127.0.0.1:55439/'+$db
-  [Environment]::SetEnvironmentVariable($var,$envValue,'Process')
-}
-npm.cmd run dev
-```
+El clúster es compartido. Antes de iniciar servicios, comprueba que PostgreSQL corresponde al directorio local y que los puertos 3000 y 3001 estén libres. Si los servidores ya están ejecutándose, no los reinicies durante una sesión de navegador.
 
-En otra terminal:
+Desde la raíz del proyecto, para iniciar ambos servicios en ventanas separadas:
 
 ```powershell
-Set-Location 'C:\Users\moren\Documents\LawWare\LawWare-frontend'
-$env:LAWWARE_PRIVACY_LAB='1'
-$env:LAWWARE_BACKEND_URL='http://127.0.0.1:3001'
-npm.cmd run dev
+powershell.exe -ExecutionPolicy Bypass -File .\LawWare-backend\scripts\start-local-lab.ps1 -Entorno integrado -Servicio todo
 ```
 
-Usar el origen de callback configurado en Auth0 y `APP_BASE_URL` de `.env.local`: si es `http://localhost:3000`, abrir precisamente ese origen, no alternar con `127.0.0.1`, pues las cookies pertenecen al host. No cambiar ni compartir secretos. Cerrar sesión en Auth0 si ya hay una identidad autenticada. Crear manualmente una identidad exclusivamente sintética en el tenant de desarrollo mediante su pantalla oficial de registro, sin compartir su identificador o credenciales. No hay creación automática desde este procedimiento.
+El script utiliza la base existente y no crea ni elimina bases. Las direcciones son `http://localhost:3000` y `http://127.0.0.1:3001`. Para iniciar un servicio por separado, usa `-Servicio backend` o `-Servicio frontend`. No alternes entre `localhost` y `127.0.0.1` al iniciar Auth0 porque las cookies dependen del host. Conserva los archivos de entorno locales; no los muestres ni los agregues a Git.
 
-1. Abrir `/registro`, iniciar y presentar el aviso sintético. El texto indica que es de laboratorio.
-2. Seleccionar una respuesta independiente por cada finalidad y confirmar. Al recargar se recuperan las decisiones; mostrar no implica leer ni consentir.
-3. Pulsar «Continuar con Auth0» y completar autenticación o registro oficial. Al regresar a `/registro`, pulsar «Vincular registro». La confirmación implica cuenta interna pendiente, no permisos.
-4. Un operador obtiene el `sub` verificado de la nueva identidad directamente del panel de desarrollo, sin pegarlo en el chat. En otra terminal del backend ejecutar:
+Comprobaciones sin datos de identidad:
 
 ```powershell
-$env:NODE_ENV='development'
-$env:LAWWARE_INTEGRATED_DATABASE='lawware_backend_test_72606d5cff36'
-node scripts/activate-integrated-user.mjs
+Invoke-RestMethod http://localhost:3001/health
+Invoke-RestMethod http://localhost:3001/api/v1/privacy/lab/readiness
+Invoke-RestMethod http://localhost:3000/api/lab-registration
 ```
 
-Introducir el `sub` en la entrada solicitada y después `ACTIVAR`. El procedimiento solo acepta cuenta sintética pendiente con evidencia de consentimiento sellada y vinculada; asigna el rol sintético con los dos permisos académicos previstos. Si falla no informa éxito. La activación no está expuesta al usuario mediante HTTP.
+## Registro real de desarrollo
 
-5. Recargar `/dashboard`, abrir el módulo y la lección, iniciar/completar y recargar. Consultar `/cuenta` para el perfil de PostgreSQL. La cuenta recién generada tiene nombre y correo sintéticos de laboratorio, no los del proveedor.
+1. En `http://localhost:3000/registro`, inicia y presenta la versión sintética `SIMPLIFICADO 0-lab`. La página enlaza a `/privacidad` para consultar el aviso integral. La presentación registra la versión y el momento, pero no equivale a lectura ni aceptación.
+2. Registra una decisión explícita por cada finalidad que requiera consentimiento. Una finalidad opcional puede rechazarse; si no hay finalidades consentibles, no se crea un evento de decisión ficticio.
+3. Continúa con Auth0. Para esta prueba, crea manualmente una identidad sintética nueva desde el tenant de desarrollo. No compartas su correo, `sub`, credenciales ni tokens.
+4. Al regresar a `/registro`, pulsa «Verificar y completar registro». El backend valida el access token de Auth0, usa únicamente el `sub` verificado para localizar o crear la cuenta, vincula la presentación y activa de forma transaccional solo la cuenta académica pendiente con el rol mínimo `ACADEMICO_PRUEBA` (`ACADEMIC_READ` y `ACADEMIC_PROGRESS`). Un rechazo opcional no impide el alta.
+5. El cuerpo público no admite rol. La identidad externa por sí sola no concede acceso; la función de activación requiere presentación vigente, token secreto de prerregistro y evidencia exacta de las decisiones cuando sean exigibles. Las cuentas activas existentes conservan roles y avances. Las cuentas administrativas siguen excluidas del registro público y requieren alta controlada y aprobación con permisos verificados.
+6. Tras la confirmación `ACTIVO`, abre el dashboard y verifica catálogo, ausencia de controles administrativos y recuperación de avance. La regla automática es solo de laboratorio; la política institucional y el texto legal final no están aprobados.
 
-Verificación local agregada, sin mostrar identidades ni evidencia completa, desde el backend:
+Si falla una etapa, registra solo la ruta, el estado HTTP y el mensaje de error sanitizado. No publiques el `sub`, correo, cookies ni tokens. Un prerregistro puede quedar pendiente si falla la vinculación; reintenta con la misma sesión antes del vencimiento. No inventes decisiones cuando el aviso carezca de finalidades consentibles.
 
-```powershell
-$env:PGHOST='127.0.0.1'; $env:PGPORT='55439'; $env:PGUSER='lawware_migrador'; $env:PGDATABASE='lawware_backend_test_72606d5cff36'
-& 'C:\Program Files\PostgreSQL\17\bin\psql.exe' -X -c "SELECT estado,count(*) FROM lawware.usuario GROUP BY estado; SELECT count(*) AS presentaciones_vinculadas FROM lawware.aviso_presentacion WHERE id_usuario IS NOT NULL; SELECT count(*) AS decisiones_vinculadas_selladas FROM lawware.consentimiento WHERE id_usuario IS NOT NULL AND hash_evidencia IS NOT NULL; SELECT estado,count(*) FROM lawware.avance_leccion GROUP BY estado;"
-```
+## Dilemas
 
-Para terminar sin perder datos, cerrar las dos terminales de servidores; la base y roles permanecen. Para una eliminación posterior, solo tras confirmación explícita y con todos los clientes desconectados, verificar primero el clúster y el nombre exacto; desde `postgres`, ejecutar `DROP DATABASE lawware_backend_test_72606d5cff36;` y después `DROP ROLE lw_int_auth_72606d5cff36, lw_int_app_72606d5cff36, lw_int_progress_72606d5cff36, lw_int_privacy_72606d5cff36;`. No usar `FORCE`, no aplicar a la base académica anterior ni detener el clúster compartido.
+La ruta `/dilemas` lista solo casos publicados. «Abrir caso» navega a `/dilemas/{id}`; la página de detalle inicia o recupera la sesión, presenta el escenario y permite elegir una alternativa. La decisión guarda la reflexión en PostgreSQL; al volver a abrir el caso se recupera. Edición y publicación son acciones separadas y las versiones publicadas permanecen inmutables.
 
-La creación de cuenta y la vinculación ocurren en transacciones separadas por sus roles técnicos. Si falla la segunda puede quedar una cuenta pendiente sin evidencia vinculada; se debe reintentar con la misma identidad y sesión antes de que expire, sin activarla. Un aviso sin finalidades consentibles queda bloqueado para vinculación hasta acordar la regla canónica. La sesión de prerregistro vence a las 24 horas. La regla temporal del aviso frente al trigger canónico sigue pendiente de decisión.
+Las pruebas Playwright con BFF simulado no demuestran persistencia real. El recorrido previo con Auth0 real sí fue confirmado manualmente por el usuario y el estado resultante se consultó en PostgreSQL; el registro de una identidad Auth0 nueva debe verificarse por separado.
+
+## Cierre
+
+Cerrar únicamente las ventanas de los procesos backend y frontend cuando la demostración termine. No ejecutar scripts de limpieza ni detener el clúster: la base integrada y los laboratorios históricos se conservan hasta autorización explícita.

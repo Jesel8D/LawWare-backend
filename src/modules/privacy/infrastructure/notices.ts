@@ -14,7 +14,7 @@ export async function currentNotice(pool: pg.Pool, type: string) {
     if (!notice.rowCount) throw new HttpError(404, 'NOT_FOUND');
     const purposes = await client.query('SELECT f.id_finalidad,f.nombre,f.descripcion,af.es_necesaria_servicio,af.requiere_consentimiento,af.orden FROM lawware.aviso_finalidad af JOIN lawware.finalidad_tratamiento f USING(id_finalidad) WHERE af.id_aviso=$1 ORDER BY af.orden', [notice.rows[0].id_aviso]);
     await client.query('COMMIT'); transaction = false;
-    return { ...notice.rows[0], finalidades: purposes.rows, entorno: 'LABORATORIO' };
+    return { ...notice.rows[0], finalidades: purposes.rows, entorno: 'DESARROLLO_LOCAL' };
   } catch (error) {
     if (transaction) { try { await client.query('ROLLBACK'); } catch { discard = true; } } else discard = true;
     throw error;

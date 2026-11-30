@@ -79,23 +79,28 @@ export async function getPreregistration(pool: pg.Pool, token: string) {
     if (!row.vigente) throw new HttpError(410, 'PREREGISTRATION_EXPIRED');
     if (row.id_usuario) return { estado: 'VINCULADO' as const };
     const purposes = await client.query('SELECT f.id_finalidad,f.nombre,f.descripcion,af.es_necesaria_servicio,af.requiere_consentimiento,af.orden FROM lawware.aviso_finalidad af JOIN lawware.finalidad_tratamiento f USING(id_finalidad) WHERE af.id_aviso=$1 ORDER BY af.orden', [row.id_aviso]);
+    const expected = await client.query('SELECT count(*)::int AS total FROM lawware.aviso_finalidad WHERE id_aviso=$1 AND requiere_consentimiento', [row.id_aviso]);
     const event = await client.query("SELECT id_consentimiento FROM lawware.consentimiento WHERE id_presentacion=$1 AND tipo_evento='DECISION' AND hash_evidencia IS NOT NULL", [row.id_presentacion]);
     const choices = event.rowCount ? (await client.query('SELECT id_finalidad,autorizado FROM lawware.consentimiento_finalidad WHERE id_consentimiento=$1 ORDER BY id_finalidad', [event.rows[0].id_consentimiento])).rows : [];
-    return { aviso: { id_aviso: row.id_aviso, tipo_aviso: row.tipo_aviso, version: row.version, contenido: row.contenido, fecha_vigencia: row.fecha_vigencia, finalidades: purposes.rows }, decisiones: choices, confirmado: !!event.rowCount, entorno: 'LABORATORIO' };
+    return { aviso: { id_aviso: row.id_aviso, tipo_aviso: row.tipo_aviso, version: row.version, contenido: row.contenido, fecha_vigencia: row.fecha_vigencia, finalidades: purposes.rows }, decisiones: choices, confirmado: !!event.rowCount || expected.rows[0].total === 0, decisiones_requeridas: expected.rows[0].total > 0, entorno: 'DESARROLLO_LOCAL' };
   });
 }
 
 export async function linkVerifiedRegistration(authPool: pg.Pool, privacyPool: pg.Pool, sub: string, token: string, context: TransactionContext) {
   const existingUser = await findByAuth0Sub(authPool, sub, context);
-  if (existingUser?.estado === 'PENDIENTE_REGISTRO') {
-    const linked = await transaction(privacyPool, tokenHash(token), async client => {
-      const result = await client.query("SELECT id_usuario,fecha_presentacion + interval '24 hours' > clock_timestamp() AS vigente FROM lawware.aviso_presentacion WHERE hash_token_vinculacion=$1", [tokenHash(token)]);
-      return result.rowCount && result.rows[0].vigente && result.rows[0].id_usuario === existingUser.id_usuario;
-    });
-    if (linked) return { estado:'PENDIENTE_REGISTRO' };
-  }
   const current = await getPreregistration(privacyPool, token);
-  if ('estado' in current || !current.confirmado) throw new HttpError(409, 'DECISIONS_REQUIRED');
+  if ('estado' in current) {
+    if (current.estado !== 'VINCULADO' || !existingUser || !['PENDIENTE_REGISTRO','ACTIVO'].includes(existingUser.estado)) throw new HttpError(409, 'ACCOUNT_NOT_ELIGIBLE');
+    return transaction(privacyPool, tokenHash(token), async client => {
+      const presentation = await client.query<{id_presentacion:string;id_usuario:string|null}>("SELECT id_presentacion,id_usuario FROM lawware.aviso_presentacion WHERE hash_token_vinculacion=$1 AND fecha_presentacion + interval '24 hours' > clock_timestamp() FOR UPDATE", [tokenHash(token)]);
+      const linkedPresentation = presentation.rows[0];
+      if (!linkedPresentation || linkedPresentation.id_usuario !== existingUser.id_usuario) throw new HttpError(409, 'OPERATION_CONFLICT');
+      await client.query("SELECT set_config('app.user_id',$1,true)", [existingUser.id_usuario]);
+      const result = await client.query<{estado:string}>('SELECT lawware.fn_completar_registro_academico($1,$2,$3) AS estado', [linkedPresentation.id_presentacion, existingUser.id_usuario, token]);
+      return { estado:result.rows[0]!.estado };
+    });
+  }
+  if (!current.confirmado) throw new HttpError(409, 'DECISIONS_REQUIRED');
   const user = await withTransaction(authPool, 'lawware_auth_service', context, async client => {
     const found = await client.query<{id_usuario:string;estado:string}>('SELECT id_usuario,estado FROM lawware.usuario WHERE auth0_id=$1', [sub]);
     if (found.rowCount) return found.rows[0];
@@ -104,14 +109,14 @@ export async function linkVerifiedRegistration(authPool: pg.Pool, privacyPool: p
     if (inserted.rowCount) return inserted.rows[0];
     return (await client.query<{id_usuario:string;estado:string}>('SELECT id_usuario,estado FROM lawware.usuario WHERE auth0_id=$1', [sub])).rows[0];
   });
-  if (!user || user.estado !== 'PENDIENTE_REGISTRO') throw new HttpError(409, 'ACCOUNT_NOT_PENDING');
+  if (!user || !['PENDIENTE_REGISTRO','ACTIVO'].includes(user.estado)) throw new HttpError(409, 'ACCOUNT_NOT_ELIGIBLE');
   return transaction(privacyPool, tokenHash(token), async client => {
-    const presentation = await client.query('SELECT id_presentacion,id_usuario FROM lawware.aviso_presentacion WHERE hash_token_vinculacion=$1', [tokenHash(token)]);
-    if (!presentation.rowCount) throw new HttpError(404, 'NOT_FOUND');
-    if (presentation.rows[0].id_usuario === user.id_usuario) return { estado:'PENDIENTE_REGISTRO' };
-    if (presentation.rows[0].id_usuario) throw new HttpError(409, 'OPERATION_CONFLICT');
+    const presentation = await client.query('SELECT id_presentacion,id_usuario FROM lawware.aviso_presentacion WHERE hash_token_vinculacion=$1 AND fecha_presentacion + interval \'24 hours\' > clock_timestamp() FOR UPDATE', [tokenHash(token)]);
+    const pendingPresentation = presentation.rows[0];
+    if (!pendingPresentation) throw new HttpError(404, 'NOT_FOUND');
+    if (pendingPresentation.id_usuario) throw new HttpError(409, 'OPERATION_CONFLICT');
     await client.query("SELECT set_config('app.user_id',$1,true)", [user.id_usuario]);
-    await client.query('SELECT lawware.fn_vincular_prerregistro($1,$2,$3)', [presentation.rows[0].id_presentacion, user.id_usuario, token]);
-    return { estado:'PENDIENTE_REGISTRO' };
+    const result = await client.query<{estado:string}>('SELECT lawware.fn_completar_registro_academico($1,$2,$3) AS estado', [pendingPresentation.id_presentacion, user.id_usuario, token]);
+    return { estado:result.rows[0]!.estado };
   });
 }

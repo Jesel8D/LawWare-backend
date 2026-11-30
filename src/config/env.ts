@@ -14,6 +14,7 @@ const schema = z.object({
   PROGRESS_DATABASE_URL: nonempty,
   PRIVACY_DATABASE_URL: nonempty,
   LAWWARE_PRIVACY_LAB: z.enum(['0', '1']).default('0'),
+  LAWWARE_OPEN_ACADEMIC_REGISTRATION: z.enum(['0', '1']).default('0'),
   EDITOR_DATABASE_URL: nonempty,
   USER_ADMIN_DATABASE_URL: nonempty,
   LAWWARE_ADMIN_LAB: z.enum(['0', '1']).default('0'),
@@ -34,6 +35,7 @@ export type AppConfig = {
   userAdminDatabaseUrl?: string;
   dilemmaLab?: boolean;
   integratedLab?: boolean;
+  registrationOpen: boolean;
 };
 
 function clean(value: string | undefined): string | undefined {
@@ -46,6 +48,8 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
   if (!parsed.success) throw new Error('Configuración de entorno inválida');
   const e = parsed.data;
   const integrated = e.LAWWARE_ADMIN_LAB === '1' && e.LAWWARE_PRIVACY_LAB === '1';
+  const openRegistrationLab = e.NODE_ENV === 'development' && e.LAWWARE_PRIVACY_LAB === '1' && e.LAWWARE_OPEN_ACADEMIC_REGISTRATION === '1';
+  if (e.LAWWARE_OPEN_ACADEMIC_REGISTRATION === '1' && !openRegistrationLab) throw new Error('Open academic registration requires local development and Privacy');
   if(e.LAWWARE_DILEMMA_LAB==='1' && (e.LAWWARE_ADMIN_LAB!=='1'||!e.PROGRESS_DATABASE_URL))throw new Error('Dilemas requieren laboratorio independiente');
   if (e.LAWWARE_ADMIN_LAB === '1') {
     if (e.NODE_ENV !== 'development' || e.HOST !== '127.0.0.1' || !e.EDITOR_DATABASE_URL || !e.AUTH_DATABASE_URL || !e.APP_DATABASE_URL) throw new Error('Administración requiere laboratorio local aislado');
@@ -57,7 +61,7 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
     if (e.NODE_ENV !== 'development' || !['127.0.0.1', '::1'].includes(e.HOST) || !e.PRIVACY_DATABASE_URL) throw new Error('Privacy solo está disponible en laboratorio local');
     let privacyUrl: URL;
     try { privacyUrl = new URL(e.PRIVACY_DATABASE_URL); } catch { throw new Error('URL Privacy inválida'); }
-    const validPrivacyDb = integrated ? privacyUrl.pathname === '/lawware_admin_lab_b1069194a4ee' : /^\/lawware_backend_test_[a-f0-9]{12}$/.test(privacyUrl.pathname);
+    const validPrivacyDb = integrated || openRegistrationLab ? privacyUrl.pathname === '/lawware_admin_lab_b1069194a4ee' : /^\/lawware_backend_test_[a-f0-9]{12}$/.test(privacyUrl.pathname);
     if (!['postgres:', 'postgresql:'].includes(privacyUrl.protocol) || !privacyUrl.username || privacyUrl.search || privacyUrl.hash || privacyUrl.hostname !== '127.0.0.1' || privacyUrl.port !== '55439' || !validPrivacyDb) throw new Error('Privacy requiere base local desechable');
     if ([e.AUTH_DATABASE_URL, e.APP_DATABASE_URL, e.PROGRESS_DATABASE_URL].includes(e.PRIVACY_DATABASE_URL)) throw new Error('Privacy requiere identidad técnica separada');
     for (const other of [e.AUTH_DATABASE_URL, e.APP_DATABASE_URL, e.PROGRESS_DATABASE_URL]) if (other) {
@@ -103,6 +107,7 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
   }
   return {
     nodeEnv: e.NODE_ENV, port: e.PORT, host: e.HOST, corsOrigins: origins,
+    registrationOpen: openRegistrationLab,
     ...(auth ? { auth } : {}),
     ...(e.AUTH_DATABASE_URL ? { authDatabaseUrl: e.AUTH_DATABASE_URL } : {}),
     ...(e.APP_DATABASE_URL ? { appDatabaseUrl: e.APP_DATABASE_URL } : {}),
