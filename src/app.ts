@@ -19,6 +19,7 @@ import { capabilities, requireCapability, type Capability } from './modules/auth
 import { listModules, listLessons, lesson, progress, saveProgress } from './modules/academic/infrastructure/academic-repository.js';
 import { currentNotice } from './modules/privacy/infrastructure/notices.js';
 import { getPreregistration, linkVerifiedRegistration, saveDecisions, startPreregistration } from './modules/privacy/infrastructure/preregistration.js';
+import { isLegalAcceptance } from './modules/privacy/application/validate-legal-acceptance.js';
 import * as admin from './modules/administration/academic.js';
 import * as adminUsers from './modules/administration/users.js';
 import * as adminDilemmas from './modules/administration/dilemmas.js';
@@ -160,6 +161,7 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
   });
   app.post('/api/v1/privacy/lab/link', authenticate(config), async (req, res) => {
     if (!config.registrationOpen) throw new HttpError(503, 'REGISTRATION_NOT_AVAILABLE');
+    if (!isLegalAcceptance(req.body)) throw new HttpError(400, 'INVALID_INPUT');
     const privacyPool = labPool();
     if (!deps.authPool) throw new HttpError(503, 'IDENTITY_STORE_UNAVAILABLE');
     res.json(await linkVerifiedRegistration(deps.authPool, privacyPool, res.locals.verifiedSub as string, labToken(req), {

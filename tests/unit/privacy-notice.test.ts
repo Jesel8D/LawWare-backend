@@ -21,7 +21,7 @@ describe('consulta de aviso de laboratorio', () => {
     });
     const release = vi.fn();
     const pool = { connect: async () => ({ query, release }) } as unknown as pg.Pool;
-    expect(await currentNotice(pool, 'INTEGRAL')).toMatchObject({ entorno: 'LABORATORIO', finalidades: [{ orden: 1 }] });
+    expect(await currentNotice(pool, 'INTEGRAL')).toMatchObject({ entorno: 'DESARROLLO_LOCAL', finalidades: [{ orden: 1 }] });
     expect(query).toHaveBeenCalledWith(expect.stringContaining('estado=$2'), ['INTEGRAL', 'VIGENTE']);
     expect(query).toHaveBeenCalledWith('COMMIT');
     expect(release).toHaveBeenCalledWith(false);

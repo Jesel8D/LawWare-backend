@@ -1,6 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 import { createHash } from 'node:crypto';
+import process from 'node:process';
+import { URL } from 'node:url';
+import console from 'node:console';
 
 const target = {
   host: '127.0.0.1',
