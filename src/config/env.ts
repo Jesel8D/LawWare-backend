@@ -12,6 +12,12 @@ const schema = z.object({
   AUTH_DATABASE_URL: nonempty,
   APP_DATABASE_URL: nonempty,
   PROGRESS_DATABASE_URL: nonempty,
+  PRIVACY_DATABASE_URL: nonempty,
+  LAWWARE_PRIVACY_LAB: z.enum(['0', '1']).default('0'),
+  EDITOR_DATABASE_URL: nonempty,
+  USER_ADMIN_DATABASE_URL: nonempty,
+  LAWWARE_ADMIN_LAB: z.enum(['0', '1']).default('0'),
+  LAWWARE_DILEMMA_LAB: z.enum(['0', '1']).default('0'),
 });
 
 export type AppConfig = {
@@ -23,6 +29,11 @@ export type AppConfig = {
   authDatabaseUrl?: string;
   appDatabaseUrl?: string;
   progressDatabaseUrl?: string;
+  privacyDatabaseUrl?: string;
+  editorDatabaseUrl?: string;
+  userAdminDatabaseUrl?: string;
+  dilemmaLab?: boolean;
+  integratedLab?: boolean;
 };
 
 function clean(value: string | undefined): string | undefined {
@@ -34,6 +45,26 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
   const parsed = schema.safeParse(input);
   if (!parsed.success) throw new Error('Configuración de entorno inválida');
   const e = parsed.data;
+  const integrated = e.LAWWARE_ADMIN_LAB === '1' && e.LAWWARE_PRIVACY_LAB === '1';
+  if(e.LAWWARE_DILEMMA_LAB==='1' && (e.LAWWARE_ADMIN_LAB!=='1'||!e.PROGRESS_DATABASE_URL))throw new Error('Dilemas requieren laboratorio independiente');
+  if (e.LAWWARE_ADMIN_LAB === '1') {
+    if (e.NODE_ENV !== 'development' || e.HOST !== '127.0.0.1' || !e.EDITOR_DATABASE_URL || !e.AUTH_DATABASE_URL || !e.APP_DATABASE_URL) throw new Error('Administración requiere laboratorio local aislado');
+    const urls = [e.EDITOR_DATABASE_URL, e.AUTH_DATABASE_URL, e.APP_DATABASE_URL, e.PROGRESS_DATABASE_URL,e.USER_ADMIN_DATABASE_URL,...(integrated?[e.PRIVACY_DATABASE_URL]:[])].filter((x): x is string => !!x).map(value => { try { return new URL(value); } catch { throw new Error('URL de laboratorio inválida'); } });
+    const first = urls[0]!;
+    if (urls.some(u => !['postgres:', 'postgresql:'].includes(u.protocol) || u.hostname !== '127.0.0.1' || u.port !== '55439' || u.pathname !== first.pathname || u.search || u.hash || !/^\/lawware_admin_lab_[a-f0-9]{12}$/.test(u.pathname)) || new Set(urls.map(u => u.username)).size !== urls.length) throw new Error('Pools administrativos requieren identidades y base local aisladas');
+  } else if (e.EDITOR_DATABASE_URL || e.USER_ADMIN_DATABASE_URL) throw new Error('Administración solo disponible en laboratorio administrativo');
+  if (e.LAWWARE_PRIVACY_LAB === '1') {
+    if (e.NODE_ENV !== 'development' || !['127.0.0.1', '::1'].includes(e.HOST) || !e.PRIVACY_DATABASE_URL) throw new Error('Privacy solo está disponible en laboratorio local');
+    let privacyUrl: URL;
+    try { privacyUrl = new URL(e.PRIVACY_DATABASE_URL); } catch { throw new Error('URL Privacy inválida'); }
+    const validPrivacyDb = integrated ? privacyUrl.pathname === '/lawware_admin_lab_b1069194a4ee' : /^\/lawware_backend_test_[a-f0-9]{12}$/.test(privacyUrl.pathname);
+    if (!['postgres:', 'postgresql:'].includes(privacyUrl.protocol) || !privacyUrl.username || privacyUrl.search || privacyUrl.hash || privacyUrl.hostname !== '127.0.0.1' || privacyUrl.port !== '55439' || !validPrivacyDb) throw new Error('Privacy requiere base local desechable');
+    if ([e.AUTH_DATABASE_URL, e.APP_DATABASE_URL, e.PROGRESS_DATABASE_URL].includes(e.PRIVACY_DATABASE_URL)) throw new Error('Privacy requiere identidad técnica separada');
+    for (const other of [e.AUTH_DATABASE_URL, e.APP_DATABASE_URL, e.PROGRESS_DATABASE_URL]) if (other) {
+      let url: URL; try { url = new URL(other); } catch { throw new Error('URL de laboratorio inválida'); }
+      if (url.hostname !== privacyUrl.hostname || url.port !== privacyUrl.port || url.pathname !== privacyUrl.pathname || url.search || url.hash) throw new Error('Los pools del laboratorio deben usar la misma base desechable');
+    }
+  }
   const origins = e.CORS_ORIGINS.split(',').map((x) => x.trim()).filter(Boolean);
   for (const origin of origins) {
     let url: URL;
@@ -76,5 +107,10 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
     ...(e.AUTH_DATABASE_URL ? { authDatabaseUrl: e.AUTH_DATABASE_URL } : {}),
     ...(e.APP_DATABASE_URL ? { appDatabaseUrl: e.APP_DATABASE_URL } : {}),
     ...(e.PROGRESS_DATABASE_URL ? { progressDatabaseUrl: e.PROGRESS_DATABASE_URL } : {}),
+    ...(e.LAWWARE_PRIVACY_LAB === '1' && e.PRIVACY_DATABASE_URL ? { privacyDatabaseUrl: e.PRIVACY_DATABASE_URL } : {}),
+    ...(e.LAWWARE_ADMIN_LAB === '1' && e.EDITOR_DATABASE_URL ? { editorDatabaseUrl: e.EDITOR_DATABASE_URL } : {}),
+    ...(e.LAWWARE_ADMIN_LAB === '1' && e.USER_ADMIN_DATABASE_URL ? { userAdminDatabaseUrl: e.USER_ADMIN_DATABASE_URL } : {}),
+    ...(e.LAWWARE_DILEMMA_LAB === '1' ? { dilemmaLab:true } : {}),
+    ...(integrated ? { integratedLab:true } : {}),
   };
 }

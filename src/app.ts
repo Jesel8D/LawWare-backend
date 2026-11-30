@@ -11,12 +11,19 @@ import { authenticate } from './middleware/authentication.js';
 import { errorHandler, type SecurityLogger } from './middleware/error-handler.js';
 import { HttpError } from './shared/errors/http-error.js';
 import { findByAuth0Sub } from './modules/auth/infrastructure/user-repository.js';
+import { findOwnProfile } from './modules/users/infrastructure/profile-repository.js';
 import { requireActiveUser } from './modules/auth/application/resolve-identity.js';
 import { withTransaction } from './infrastructure/database/transaction.js';
-import { capabilities } from './modules/authorization/application/capabilities.js';
+import { assertRuntimeRole, type RuntimeRole } from './infrastructure/database/pool.js';
+import { capabilities, requireCapability, type Capability } from './modules/authorization/application/capabilities.js';
 import { listModules, listLessons, lesson, progress, saveProgress } from './modules/academic/infrastructure/academic-repository.js';
+import { currentNotice } from './modules/privacy/infrastructure/notices.js';
+import { getPreregistration, linkVerifiedRegistration, saveDecisions, startPreregistration } from './modules/privacy/infrastructure/preregistration.js';
+import * as admin from './modules/administration/academic.js';
+import * as adminUsers from './modules/administration/users.js';
+import * as adminDilemmas from './modules/administration/dilemmas.js';
 
-type Dependencies = { authPool?: pg.Pool; appPool?: pg.Pool; progressPool?: pg.Pool; oidcFetch?: typeof fetch; logger?: SecurityLogger };
+type Dependencies = { authPool?: pg.Pool; appPool?: pg.Pool; progressPool?: pg.Pool; privacyPool?: pg.Pool; editorPool?: pg.Pool; userAdminPool?: pg.Pool; oidcFetch?: typeof fetch; logger?: SecurityLogger };
 
 export function createApp(config: AppConfig, deps: Dependencies = {}): express.Express {
   const app = express();
@@ -32,7 +39,7 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
   app.use(helmet());
   app.use(cors({ origin(origin, callback) { callback(null, !!origin && config.corsOrigins.includes(origin)); } }));
   app.use(express.json({ limit: '32kb' }));
-  app.get('/health', (_req, res) => { res.json({ status: 'ok' }); });
+  app.get('/health', (_req, res) => { res.json({ status: 'ok', ...(config.nodeEnv === 'development' ? { lab: config.integratedLab ? 'integrado' : config.dilemmaLab ? 'usuarios-dilemas' : config.editorDatabaseUrl ? 'administracion' : config.privacyDatabaseUrl ? 'registro' : 'academico' } : {}) }); });
   app.use('/api/v1', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   if (config.auth) {
     app.use('/api/v1', createAuth0Api({ domain: config.auth.domain, audience: config.auth.audience,
@@ -50,18 +57,114 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
   app.get('/api/v1/auth/me', authenticate(config), identity, (_req, res) => {
     res.json(res.locals.internalUser);
   });
+  app.get('/api/v1/users/me', authenticate(config), identity, async (_req, res) => {
+    if (!deps.authPool) throw new HttpError(503, 'IDENTITY_STORE_UNAVAILABLE');
+    const profile = await findOwnProfile(deps.authPool, res.locals.verifiedSub as string, {
+      requestId: res.locals.requestId as string, correlationId: res.locals.correlationId as string, service: 'lawware-auth',
+    });
+    if (!profile) throw new HttpError(403, 'FORBIDDEN');
+    res.json(profile);
+  });
   const appTransaction = async <T>(res: express.Response, operation: (client: pg.PoolClient) => Promise<T>): Promise<T> => {
     if (!deps.appPool) throw new HttpError(503, 'APPLICATION_STORE_UNAVAILABLE');
     return withTransaction(deps.appPool, 'lawware_app', { requestId: res.locals.requestId as string, correlationId: res.locals.correlationId as string, service: 'lawware-api', userId: (res.locals.internalUser as { id_usuario: string }).id_usuario }, operation);
   };
   const protectedRoute = [authenticate(config), identity];
   const uuid = (value: string) => { if (!z.string().uuid().safeParse(value).success) throw new HttpError(400, 'INVALID_ID'); return value; };
+  const editor = async <T>(res: express.Response, permission: Capability, operation: (c:pg.PoolClient,actor:string)=>Promise<T>) => {
+    if (!config.editorDatabaseUrl || !deps.editorPool) throw new HttpError(503,'ADMIN_NOT_AVAILABLE');
+    const actor=(res.locals.internalUser as {id_usuario:string}).id_usuario;
+    return withTransaction(deps.editorPool,'lawware_editor_service',{requestId:res.locals.requestId as string,correlationId:res.locals.correlationId as string,service:'lawware-api',userId:actor},async c=>{await requireCapability(c,permission);return operation(c,actor);});
+  };
+  const input = <T>(schema:z.ZodType<T>, body:unknown):T => {const result=schema.safeParse(body);if(!result.success)throw new HttpError(400,'INVALID_INPUT');return result.data;};
+  const userAdmin=async<T>(res:express.Response,permission:Capability,operation:(c:pg.PoolClient)=>Promise<T>)=>{
+    if(!config.userAdminDatabaseUrl||!deps.userAdminPool)throw new HttpError(503,'ADMIN_NOT_AVAILABLE');
+    return withTransaction(deps.userAdminPool,'lawware_admin_service',{requestId:res.locals.requestId as string,correlationId:res.locals.correlationId as string,service:'lawware-api',userId:(res.locals.internalUser as {id_usuario:string}).id_usuario},async c=>{await requireCapability(c,permission);return operation(c);});
+  };
+  app.get('/api/v1/admin/users',...protectedRoute,async(req,res)=>{
+    const query=z.object({page:z.coerce.number().int().min(1).max(10000).default(1),search:z.string().trim().max(100).default(''),estado:z.enum(['PENDIENTE_REGISTRO','ACTIVO','BLOQUEADO','INACTIVO','ANONIMIZADO']).optional()}).strict().safeParse(req.query);
+    if(!query.success)throw new HttpError(400,'INVALID_INPUT');res.json(await userAdmin(res,'ADMIN_USERS_READ',c=>adminUsers.listUsers(c,query.data.page,query.data.search,query.data.estado)));
+  });
+  app.get('/api/v1/admin/users/summary',...protectedRoute,async(_req,res)=>res.json(await userAdmin(res,'ADMIN_USERS_READ',async c=>(await c.query("SELECT count(*) FILTER(WHERE estado='ACTIVO')::int AS activos,count(*) FILTER(WHERE estado='PENDIENTE_REGISTRO')::int AS pendientes FROM lawware.usuario")).rows[0])));
+  app.get('/api/v1/admin/users/:id',...protectedRoute,async(req,res)=>res.json(await userAdmin(res,'ADMIN_USERS_READ',c=>adminUsers.details(c,uuid(req.params.id as string)))));
+  app.get('/api/v1/admin/users/:id/roles',...protectedRoute,async(req,res)=>res.json({items:await userAdmin(res,'ADMIN_ROLES_READ',c=>adminUsers.roles(c,uuid(req.params.id as string)))}));
+  app.post('/api/v1/admin/users/:id/activate',...protectedRoute,async(req,res)=>{input(z.object({confirmar:z.literal(true)}).strict(),req.body);res.json(await userAdmin(res,'ADMIN_USERS_ACTIVATE',c=>adminUsers.activate(c,uuid(req.params.id as string))));});
+  app.get('/api/v1/admin/session-state',authenticate(config),async (_req,res)=>{
+    if(!config.editorDatabaseUrl || !deps.authPool)throw new HttpError(503,'ADMIN_NOT_AVAILABLE');
+    const user=await findByAuth0Sub(deps.authPool,res.locals.verifiedSub as string,{requestId:res.locals.requestId as string,correlationId:res.locals.correlationId as string,service:'lawware-auth'});
+    res.json({estado:user?.estado??'NO_VINCULADA'});
+  });
+  app.get('/api/v1/admin/modules',...protectedRoute,async (_req,res)=>res.json({items:await editor(res,'ADMIN_CONTENT_READ',c=>admin.modules(c))}));
+  app.get('/api/v1/admin/modules/summary',...protectedRoute,async (_req,res)=>res.json(await editor(res,'ADMIN_CONTENT_READ',async c=>(await c.query("SELECT (SELECT count(*)::int FROM lawware.modulo WHERE estado='PUBLICADO') AS modulos_publicados,(SELECT count(*)::int FROM lawware.modulo WHERE estado='BORRADOR') AS modulos_borrador,(SELECT count(*)::int FROM lawware.leccion_version WHERE estado='PUBLICADA') AS lecciones_publicadas,(SELECT count(*)::int FROM lawware.leccion_version WHERE estado='BORRADOR') AS lecciones_borrador")).rows[0])));
+  app.get('/api/v1/admin/modules/:id',...protectedRoute,async (req,res)=>res.json(await editor(res,'ADMIN_CONTENT_READ',c=>admin.moduleDetail(c,uuid(req.params.id as string)))));
+  app.post('/api/v1/admin/modules',...protectedRoute,async (req,res)=>{const data=input(admin.moduleInput,req.body);res.status(201).json(await editor(res,'ADMIN_MODULE_CREATE',c=>admin.createModule(c,data)));});
+  app.patch('/api/v1/admin/modules/:id',...protectedRoute,async (req,res)=>{const data=input(admin.moduleInput,req.body);res.json(await editor(res,'ADMIN_MODULE_EDIT',c=>admin.editModule(c,uuid(req.params.id as string),data)));});
+  app.get('/api/v1/admin/modules/:id/lessons',...protectedRoute,async (req,res)=>res.json({items:await editor(res,'ADMIN_CONTENT_READ',c=>admin.lessons(c,uuid(req.params.id as string)))}));
+  app.post('/api/v1/admin/modules/:id/lessons',...protectedRoute,async (req,res)=>{const data=input(admin.lessonInput,req.body);res.status(201).json(await editor(res,'ADMIN_LESSON_CREATE',(c,actor)=>admin.createLesson(c,uuid(req.params.id as string),actor,data)));});
+  app.patch('/api/v1/admin/lessons/:id',...protectedRoute,async (req,res)=>{const data=input(admin.lessonInput,req.body);res.json(await editor(res,'ADMIN_LESSON_EDIT',c=>admin.editLesson(c,uuid(req.params.id as string),data)));});
+  app.post('/api/v1/admin/lessons/:id/publish',...protectedRoute,async (req,res)=>res.json(await editor(res,'ADMIN_CONTENT_PUBLISH',c=>admin.publishLesson(c,uuid(req.params.id as string)))));
+  app.post('/api/v1/admin/modules/:id/publish',...protectedRoute,async (req,res)=>res.json(await editor(res,'ADMIN_CONTENT_PUBLISH',c=>admin.publishModule(c,uuid(req.params.id as string)))));
+  app.get('/api/v1/admin/dilemmas',...protectedRoute,async(_req,res)=>{if(!config.dilemmaLab)throw new HttpError(503,'DILEMMA_NOT_AVAILABLE');res.json({items:await editor(res,'ADMIN_DILEMMA_READ',c=>adminDilemmas.list(c))});});
+  app.post('/api/v1/admin/dilemmas',...protectedRoute,async(req,res)=>{if(!config.dilemmaLab)throw new HttpError(503,'DILEMMA_NOT_AVAILABLE');const data=input(adminDilemmas.dilemmaInput,req.body);res.status(201).json(await editor(res,'ADMIN_DILEMMA_CREATE',(c,actor)=>adminDilemmas.create(c,actor,data)));});
+  app.get('/api/v1/admin/dilemmas/:id',...protectedRoute,async(req,res)=>{if(!config.dilemmaLab)throw new HttpError(503,'DILEMMA_NOT_AVAILABLE');res.json(await editor(res,'ADMIN_DILEMMA_READ',c=>adminDilemmas.detail(c,uuid(req.params.id as string))));});
+  app.patch('/api/v1/admin/dilemmas/:id',...protectedRoute,async(req,res)=>{if(!config.dilemmaLab)throw new HttpError(503,'DILEMMA_NOT_AVAILABLE');const data=input(adminDilemmas.dilemmaInput,req.body);res.json(await editor(res,'ADMIN_DILEMMA_EDIT',c=>adminDilemmas.edit(c,uuid(req.params.id as string),data)));});
+  app.post('/api/v1/admin/dilemmas/:id/publish',...protectedRoute,async(req,res)=>{if(!config.dilemmaLab)throw new HttpError(503,'DILEMMA_NOT_AVAILABLE');res.json(await editor(res,'ADMIN_DILEMMA_PUBLISH',c=>adminDilemmas.publish(c,uuid(req.params.id as string))));});
   app.get('/api/v1/auth/capabilities', ...protectedRoute, async (_req, res) => { res.json(await appTransaction(res, capabilities)); });
   app.get('/api/v1/academic/modules', ...protectedRoute, async (_req, res) => { res.json({ items: await appTransaction(res, listModules) }); });
   app.get('/api/v1/academic/modules/:id/lessons', ...protectedRoute, async (req, res) => { const id = uuid(req.params.id as string); res.json({ items: await appTransaction(res, c => listLessons(c, id)) }); });
   app.get('/api/v1/academic/lessons/:id', ...protectedRoute, async (req, res) => { const id = uuid(req.params.id as string); res.json(await appTransaction(res, c => lesson(c, id))); });
   app.get('/api/v1/academic/progress', ...protectedRoute, async (_req, res) => { const id = (res.locals.internalUser as { id_usuario: string }).id_usuario; res.json({ items: await appTransaction(res, c => progress(c, id)) }); });
-  app.get('/api/v1/privacy/notices/current', ...protectedRoute, (_req, _res) => { throw new HttpError(503, 'PRIVACY_NOT_AVAILABLE'); });
+  const dilemmaTx=async<T>(res:express.Response,permission:Capability,operation:(c:pg.PoolClient)=>Promise<T>)=>{
+    if(!config.progressDatabaseUrl||!deps.progressPool||!config.dilemmaLab)throw new HttpError(503,'DILEMMA_NOT_AVAILABLE');
+    return withTransaction(deps.progressPool,'lawware_progress_service',{requestId:res.locals.requestId as string,correlationId:res.locals.correlationId as string,service:'lawware-api',userId:(res.locals.internalUser as {id_usuario:string}).id_usuario},async c=>{await requireCapability(c,permission);if(permission==='DILEMMA_RESPOND')await requireCapability(c,'DILEMMA_READ');return operation(c);});
+  };
+  app.get('/api/v1/dilemmas',...protectedRoute,async(_req,res)=>{if(!config.dilemmaLab)throw new HttpError(503,'DILEMMA_NOT_AVAILABLE');res.json({items:await appTransaction(res,async c=>{await requireCapability(c,'DILEMMA_READ');return (await c.query('SELECT id_dilema_version,titulo,descripcion FROM lawware.v_dilemas_publicados ORDER BY titulo LIMIT 100')).rows;})});});
+  app.post('/api/v1/dilemmas/:id/start',...protectedRoute,async(req,res)=>{const id=uuid(req.params.id as string);res.json(await dilemmaTx(res,'DILEMMA_RESPOND',async c=>{try{const r=await c.query('SELECT lawware.fn_dilema_iniciar($1) AS id',[id]);return (await c.query('SELECT lawware.fn_dilema_leer($1) AS datos',[r.rows[0].id])).rows[0].datos;}catch(e){if(typeof e==='object'&&e!==null&&'code' in e&&e.code==='P0001')throw new HttpError(404,'NOT_FOUND');throw e;}}));});
+  app.get('/api/v1/dilemmas/sessions/:id',...protectedRoute,async(req,res)=>{const id=uuid(req.params.id as string);res.json(await dilemmaTx(res,'DILEMMA_READ',async c=>{try{return (await c.query('SELECT lawware.fn_dilema_leer($1) AS datos',[id])).rows[0].datos;}catch(e){if(typeof e==='object'&&e!==null&&'code' in e&&e.code==='P0001')throw new HttpError(404,'NOT_FOUND');throw e;}}));});
+  app.post('/api/v1/dilemmas/sessions/:id/decisions',...protectedRoute,async(req,res)=>{const id=uuid(req.params.id as string);const data=input(z.object({opcion:z.string().uuid(),secuencia:z.number().int().min(1).max(1000)}).strict(),req.body);res.json(await dilemmaTx(res,'DILEMMA_RESPOND',async c=>{try{await c.query('SELECT lawware.fn_dilema_decidir($1,$2,$3)',[id,data.opcion,data.secuencia]);return (await c.query('SELECT lawware.fn_dilema_leer($1) AS datos',[id])).rows[0].datos;}catch(e){if(typeof e==='object'&&e!==null&&'code' in e&&e.code==='P0001')throw new HttpError(409,'OPERATION_CONFLICT');throw e;}}));});
+  app.get('/api/v1/privacy/notices/current', async (req, res) => {
+    if (!config.privacyDatabaseUrl || !deps.privacyPool) throw new HttpError(503, 'PRIVACY_NOT_AVAILABLE');
+    const type = z.enum(['INTEGRAL', 'SIMPLIFICADO', 'CORTO']).safeParse(req.query.type);
+    if (!type.success) throw new HttpError(400, 'INVALID_INPUT');
+    res.json(await currentNotice(deps.privacyPool, type.data));
+  });
+  const labPool = () => { if (!config.privacyDatabaseUrl || !deps.privacyPool) throw new HttpError(503, 'PRIVACY_NOT_AVAILABLE'); return deps.privacyPool; };
+  app.get('/api/v1/privacy/lab/readiness',async(_req,res)=>{
+    if(!config.integratedLab || !config.auth || !deps.authPool || !deps.privacyPool || !deps.editorPool || !deps.userAdminPool || !deps.appPool || !deps.progressPool)throw new HttpError(503,'PRIVACY_NOT_AVAILABLE');
+    const pools:[pg.Pool,RuntimeRole][]=[[deps.authPool,'lawware_auth_service'],[deps.privacyPool,'lawware_privacy_service'],[deps.editorPool,'lawware_editor_service'],[deps.userAdminPool,'lawware_admin_service'],[deps.appPool,'lawware_app'],[deps.progressPool,'lawware_progress_service']];
+    for(const [pool,role] of pools){const c=await pool.connect();try{await assertRuntimeRole(c,role);}finally{c.release();}}
+    const notice=await currentNotice(deps.privacyPool,'INTEGRAL');
+    if(!notice.finalidades.some((p:{requiere_consentimiento:boolean})=>p.requiere_consentimiento))throw new HttpError(503,'PRIVACY_NOT_AVAILABLE');
+    const c=await deps.userAdminPool.connect();try{const r=await c.query("SELECT to_regprocedure('lawware.fn_admin_activar_sintetico(uuid)') IS NOT NULL AS available");if(!r.rows[0]?.available)throw new HttpError(503,'PRIVACY_NOT_AVAILABLE');}finally{c.release();}
+    res.json({estado:'DISPONIBLE'});
+  });
+  const labToken = (req: express.Request) => { const token = req.header('X-Lab-Session'); if (!token) throw new HttpError(400, 'INVALID_INPUT'); return token; };
+  app.post('/api/v1/privacy/lab/presentation', async (req, res) => {
+    const data = z.object({ tipo: z.enum(['INTEGRAL','SIMPLIFICADO','CORTO']) }).strict().safeParse(req.body);
+    if (!data.success) throw new HttpError(400, 'INVALID_INPUT');
+    const ip = req.socket.remoteAddress;
+    if (!ip) throw new HttpError(503, 'PRIVACY_NOT_AVAILABLE');
+    res.json(await startPreregistration(labPool(), labToken(req), data.data.tipo, ip));
+  });
+  app.get('/api/v1/privacy/lab/session', async (req, res) => { res.json(await getPreregistration(labPool(), labToken(req))); });
+  app.post('/api/v1/privacy/lab/decisions', async (req, res) => {
+    const data = z.object({ decisiones: z.array(z.object({ id: z.string().uuid(), aceptada: z.boolean() }).strict()).max(100) }).strict().safeParse(req.body);
+    if (!data.success) throw new HttpError(400, 'INVALID_INPUT');
+    res.json(await saveDecisions(labPool(), labToken(req), data.data.decisiones));
+  });
+  app.post('/api/v1/privacy/lab/link', authenticate(config), async (req, res) => {
+    const privacyPool = labPool();
+    if (!deps.authPool) throw new HttpError(503, 'IDENTITY_STORE_UNAVAILABLE');
+    res.json(await linkVerifiedRegistration(deps.authPool, privacyPool, res.locals.verifiedSub as string, labToken(req), {
+      requestId: res.locals.requestId as string, correlationId: res.locals.correlationId as string, service: 'lawware-auth',
+    }));
+  });
+  app.get('/api/v1/privacy/lab/account', authenticate(config), async (_req, res) => {
+    labPool();
+    if (!deps.authPool) throw new HttpError(503, 'IDENTITY_STORE_UNAVAILABLE');
+    const user = await findByAuth0Sub(deps.authPool, res.locals.verifiedSub as string, { requestId: res.locals.requestId as string, correlationId: res.locals.correlationId as string, service: 'lawware-auth' });
+    res.json({ estado: user?.estado ?? 'NO_VINCULADA' });
+  });
   app.post('/api/v1/academic/lessons/:id/progress', ...protectedRoute, async (req, res) => {
     const id = uuid(req.params.id as string);
     const parsed = z.object({ estado: z.enum(['EN_PROGRESO', 'COMPLETADA']) }).strict().safeParse(req.body);

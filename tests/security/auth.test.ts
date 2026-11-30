@@ -44,6 +44,7 @@ async function token(options: TokenOptions = {}): Promise<string> {
 function fakePool(options: { failure?: boolean } = {}) {
   const query = vi.fn(async (sql: string, params?: unknown[]) => {
     if (sql.includes('pg_catalog.pg_roles')) return { rows: [{ privileged: false, expected_role: true, owner_member: false, cross_role: false }] };
+    if (sql.includes('SELECT nombre, correo, estado')) return { rows: params?.[0] === 'auth0|alice' ? [{ nombre: 'Usuario sintético', correo: 'alice@example.invalid', estado: 'ACTIVO' }] : [] };
     if (sql.includes('WHERE auth0_id = $1')) {
       if (options.failure) throw new Error('FAKE_SECRET_SHOULD_NOT_LEAK');
       if (params?.[0] === 'auth0|alice') return { rows: [{ id_usuario: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', estado: 'ACTIVO' }] };
@@ -60,6 +61,17 @@ function fakePool(options: { failure?: boolean } = {}) {
 const quiet = { info: vi.fn(), error: vi.fn() };
 
 describe('HTTP and Auth0 verification with simulated issuer and JWKS', () => {
+  it('devuelve solo el perfil de la identidad verificada y exige cuenta activa', async () => {
+    const { pool, query } = fakePool();
+    const app = createApp(config, { authPool: pool, oidcFetch, logger: quiet });
+    const result = await request(app).get('/api/v1/users/me').set('Authorization', `Bearer ${await token()}`);
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({ nombre: 'Usuario sintético', correo: 'alice@example.invalid', estado: 'ACTIVO' });
+    expect(result.headers['cache-control']).toBe('no-store');
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('SELECT nombre, correo, estado'), ['auth0|alice']);
+    expect((await request(app).get('/api/v1/users/me').set('Authorization', `Bearer ${await token({sub:'auth0|blocked'})}`)).status).toBe(403);
+    expect((await request(app).get('/api/v1/users/me')).status).toBe(401);
+  });
   it('exposes only process health and fails closed without configuration', async () => {
     const app = createApp(loadConfig({ NODE_ENV: 'test' }), { logger: quiet });
     expect((await request(app).get('/health')).body).toEqual({ status: 'ok' });

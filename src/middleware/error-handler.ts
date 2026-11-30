@@ -8,6 +8,7 @@ export function errorHandler(logger: SecurityLogger): ErrorRequestHandler {
   return (error: unknown, _req, res, _next) => {
     let status = error instanceof HttpError ? error.status : 500;
     let code = error instanceof HttpError ? error.code : 'INTERNAL_ERROR';
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === '23505') { status=409; code='OPERATION_CONFLICT'; }
     if (typeof error === 'object' && error !== null && 'type' in error) {
       if (error.type === 'entity.too.large') { status = 413; code = 'PAYLOAD_TOO_LARGE'; }
       if (error.type === 'entity.parse.failed') { status = 400; code = 'INVALID_JSON'; }

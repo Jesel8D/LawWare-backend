@@ -60,11 +60,12 @@ describe.skipIf(!enabled)('vertical PostgreSQL con borrador SQL aislado y emisor
     expect((await request(app).get('/api/v1/academic/modules').auth(await token('auth0|fixture-missing'),{type:'bearer'})).status).toBe(403);
   });
   it('comprueba permiso insuficiente y separación funcional de dos cuentas', async () => {
-    const [a,b,c] = await Promise.all([token('auth0|fixture-a'),token('auth0|fixture-b'),token('auth0|fixture-c')]);
+    const [a,b] = await Promise.all([token('auth0|fixture-a'),token('auth0|fixture-b')]);
     const path = `/api/v1/academic/lessons/${version}/progress`;
+    expect((await request(app).post(path).auth(a,{type:'bearer'}).send({estado:'COMPLETADA'})).status).toBe(200);
     expect((await request(app).post(path).auth(b,{type:'bearer'}).send({estado:'COMPLETADA'})).status).toBe(403);
     const first = await request(app).get('/api/v1/academic/progress').auth(a,{type:'bearer'});
-    const second = await request(app).get('/api/v1/academic/progress').auth(c,{type:'bearer'});
+    const second = await request(app).get('/api/v1/academic/progress').auth(b,{type:'bearer'});
     expect(first.body.items.find((row:{id_leccion_version:string})=>row.id_leccion_version===version)?.estado).toBe('COMPLETADA');
     expect(second.body.items.find((row:{id_leccion_version:string})=>row.id_leccion_version===version)).toBeUndefined();
   });
