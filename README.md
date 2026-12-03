@@ -36,9 +36,9 @@ La integración de PostgreSQL se ejecuta aparte mediante `npm.cmd run test:db` c
 - [Pruebas y entorno local](docs/development/PRUEBAS.md)
 - [Guía de demostración funcional y bloqueos](docs/development/GUIA_DEMOSTRACION_FUNCIONAL.md)
 - [Resultados del vertical académico](docs/development/RESULTADOS_VERTICAL.md)
-- [Diagnóstico y evidencia del recorrido real](docs/audit/DIAGNOSTICO_503_AUTH0.md)
+- [Implementación candidata de autenticación local](../LawWare-context/reports/AUTENTICACION_LOCAL_2026-12-02.md)
 - [Prueba propuesta de aislamiento con dos usuarios](docs/proposals/PRUEBA_AISLAMIENTO_DOS_USUARIOS.md)
 - [Resultados de esta etapa](docs/development/RESULTADOS_LOCALES.md)
 - [Propuestas para los repositorios hermanos](docs/architecture/PROPUESTAS_CRUZADAS.md)
 
-El registro, Privacy, administración y dilemas funcionan solo como experiencia experimental de laboratorio con datos sintéticos. La propuesta local 09 permite autorregistro académico con activación transaccional únicamente para el rol mínimo; no habilita administración ni producción y no cambia el SQL canónico. El texto legal aprobado sigue pendiente. Consulta [el cierre de registro y privacidad](../LawWare-context/reports/CIERRE_REGISTRO_PRIVACIDAD_2026-11-30.md) y [el estado del MVP integrado](docs/audit/REGISTRO_INTEGRADO_LAB.md). Las pruebas no sustituyen la revisión institucional ni la auditoría independiente de RLS, `app.user_id`, pools y auditoría externa.
+Las operaciones de registro, privacidad, administración y dilemas requieren backend, PostgreSQL y roles configurados. La migración candidata v2.2 y la activación local no están en el SQL canónico ni en una base persistente autorizada. La ruta de autorregistro solo funciona en laboratorio de desarrollo; producción todavía no admite el alta local. El aviso institucional aprobado, la verificación de correo y el proceso operativo de activación siguen pendientes. Consulte [el cierre de registro y privacidad](../LawWare-context/reports/CIERRE_REGISTRO_PRIVACIDAD_2026-11-30.md), [el estado del MVP integrado](docs/audit/REGISTRO_INTEGRADO_LAB.md) y [los límites de seguridad](docs/security/SEGURIDAD.md). No usar el laboratorio para datos de personas reales.

@@ -1,8 +1,13 @@
-# Seguridad y límites de la validación
+# Seguridad y límites actuales
 
-- Auth0 verifica los tokens de acceso de la API. El código restringe RS256 y exige un `sub` válido; firma, emisor, audiencia y vigencia se verifican mediante el SDK y JWKS. Se exige una audiencia API distinta del client ID configurado. La correcta separación de audiencias de todos los clientes debe comprobarse en el tenant real: no existe un atributo JWT universal que distinga por sí solo todos los ID tokens de todos los access tokens.
-- Los tests firman tokens con claves sintéticas y simulan discovery/JWKS; no prueban Auth0 real, su red, configuración o ciclo de rotación en producción. No se implementan login, contraseñas, alta, enlace por email ni vinculación de prerregistro.
-- Los dos pools usan cuentas distintas y el código rechaza owner/migrador, roles privilegiados y varias membresías incompatibles. `lawware_auth_service` tiene permisos amplios sobre `usuario` en el baseline; se requiere revisión posterior de permisos directos, roles y TLS de la infraestructura definitiva.
-- `app.user_id` y los demás GUC no son identidad fuerte. Un atacante con SQL arbitrario o credenciales de servicio puede falsificarlos. El caso de uso debe establecerlos solo tras verificar identidad; las pruebas locales de reutilización no garantizan el aislamiento de todas las operaciones futuras.
-- Los eventos de error no registran headers, tokens, body, query ni detalles de excepciones. Los 401 se registran como `auth.unverified` porque también pueden reflejar indisponibilidad de JWKS; no se clasifican como ataques confirmados. El registro estructurado en stdout sucede fuera de la transacción revertida, pero falta implementar y verificar almacenamiento externo, lecturas sensibles, retención, integridad y alertas.
-- El límite de cuerpo y CORS no son defensas completas de autorización ni una política legal. Las decisiones de privacidad y retención siguen abiertas; no se ha aprobado producción.
+- Better Auth verifica correo y contraseña y administra cookies de sesión HTTP-only. La autenticación local permanece apagada por defecto. Los límites configurados para acceso y alta reducen solicitudes repetidas; no sustituyen controles de infraestructura.
+- El alta exige una sesión de prerregistro, decisiones confirmadas cuando aplican y una aceptación firmada del aviso y términos. Backend vuelve a validar esa evidencia antes de crear la identidad. Las cuentas nacen pendientes y requieren activación autorizada.
+- La contraseña tiene longitud entre 12 y 128 caracteres. El correo todavía no se verifica: la configuración actual no exige confirmación por email, y no hay flujo de recuperación de contraseña.
+- Los BFF limitan las rutas y cookies reenviadas; no confían en roles del cliente ni pasan IP/agente de usuario al backend. Las consultas usan parámetros y los pools técnicos se mantienen separados.
+- `app.user_id` y otros GUC son contexto manipulable, no prueba independiente de identidad. Las pruebas de pool y RLS son parciales y no equivalen a una auditoría de infraestructura.
+
+## Límites de uso
+
+La ruta de autorregistro está restringida al laboratorio de desarrollo. La migración v2.2 es candidata y no se ha aplicado a una base persistente autorizada. El aviso disponible en pruebas es sintético. No usar estos controles como aprobación para recopilar datos de personas.
+
+Para uso real aún se requieren: revisión y aprobación institucional del aviso y términos; diseño de verificación/recuperación de correo; base y roles autorizados con TLS, backups y secretos gestionados; activación y soporte operativo; pruebas de concurrencia, aislamiento, retención, registros y respuesta a incidentes. No se ha desplegado ni se ha realizado una auditoría externa.
