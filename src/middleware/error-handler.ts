@@ -22,7 +22,6 @@ export function errorHandler(logger: SecurityLogger): ErrorRequestHandler {
       ...(status >= 500 && sqlstate ? { sqlstate } : {}),
       request_id: res.locals.requestId, correlation_id: res.locals.correlationId };
     if (status >= 500) logger.error(event); else logger.info(event);
-    if (status === 401) res.setHeader('WWW-Authenticate', 'Bearer');
     res.status(status).json({ error: code, requestId: res.locals.requestId });
   };
 }

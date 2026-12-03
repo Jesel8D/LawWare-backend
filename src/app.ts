@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import pino from 'pino';
-import { createAuth0Api } from '@auth0/auth0-express-api';
+import { toNodeHandler } from 'better-auth/node';
 import type pg from 'pg';
 import { z } from 'zod';
 import type { AppConfig } from './config/env.js';
@@ -10,7 +10,8 @@ import { requestContext } from './middleware/request-context.js';
 import { authenticate } from './middleware/authentication.js';
 import { errorHandler, type SecurityLogger } from './middleware/error-handler.js';
 import { HttpError } from './shared/errors/http-error.js';
-import { findByAuth0Sub } from './modules/auth/infrastructure/user-repository.js';
+import { findById } from './modules/auth/infrastructure/user-repository.js';
+import type { LocalAuth } from './modules/auth/local-auth.js';
 import { findOwnProfile } from './modules/users/infrastructure/profile-repository.js';
 import { requireActiveUser } from './modules/auth/application/resolve-identity.js';
 import { withTransaction } from './infrastructure/database/transaction.js';
@@ -19,14 +20,14 @@ import { capabilities, requireCapability, type Capability } from './modules/auth
 import { listModules, listLessons, lesson, progress, saveProgress } from './modules/academic/infrastructure/academic-repository.js';
 import { currentNotice } from './modules/privacy/infrastructure/notices.js';
 import { getPreregistration, linkVerifiedRegistration, saveDecisions, startPreregistration } from './modules/privacy/infrastructure/preregistration.js';
-import { isLegalAcceptance } from './modules/privacy/application/validate-legal-acceptance.js';
+import { legalAcceptanceEvidence } from './modules/privacy/application/validate-legal-acceptance.js';
 import * as admin from './modules/administration/academic.js';
 import * as adminUsers from './modules/administration/users.js';
 import * as adminDilemmas from './modules/administration/dilemmas.js';
 import { mapDilemmaFailure } from './modules/dilemmas/application/map-dilemma-failure.js';
 import { evaluationSubmission, listPublishedEvaluations, publishedQuestions, submitEvaluation } from './modules/evaluations/infrastructure/evaluation-repository.js';
 
-type Dependencies = { authPool?: pg.Pool; appPool?: pg.Pool; progressPool?: pg.Pool; gradingPool?: pg.Pool; privacyPool?: pg.Pool; editorPool?: pg.Pool; userAdminPool?: pg.Pool; oidcFetch?: typeof fetch; logger?: SecurityLogger };
+type Dependencies = { authPool?: pg.Pool; localAuth?: LocalAuth; appPool?: pg.Pool; progressPool?: pg.Pool; gradingPool?: pg.Pool; privacyPool?: pg.Pool; editorPool?: pg.Pool; userAdminPool?: pg.Pool; oidcFetch?: typeof fetch; logger?: SecurityLogger };
 
 export function createApp(config: AppConfig, deps: Dependencies = {}): express.Express {
   const app = express();
@@ -41,26 +42,32 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
   });
   app.use(helmet());
   app.use(cors({ origin(origin, callback) { callback(null, !!origin && config.corsOrigins.includes(origin)); } }));
+  if (deps.localAuth) app.all('/api/v1/authentication/*splat', toNodeHandler(deps.localAuth));
   app.use(express.json({ limit: '32kb' }));
   app.get('/health', (_req, res) => { res.json({ status: 'ok', ...(config.nodeEnv === 'development' ? { lab: config.registrationOpen || config.integratedLab ? 'integrado' : config.dilemmaLab ? 'usuarios-dilemas' : config.editorDatabaseUrl ? 'administracion' : config.privacyDatabaseUrl ? 'registro' : 'academico' } : {}) }); });
   app.use('/api/v1', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
-  if (config.auth) {
-    app.use('/api/v1', createAuth0Api({ domain: config.auth.domain, audience: config.auth.audience,
-      ...(deps.oidcFetch ? { customFetch: deps.oidcFetch } : {}) }));
-  }
+  const authenticateSession = deps.localAuth ? authenticate(deps.localAuth) : (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(new HttpError(503, 'AUTH_NOT_CONFIGURED'));
   const identity: express.RequestHandler = async (_req, res, next) => {
     if (!deps.authPool) throw new HttpError(503, 'IDENTITY_STORE_UNAVAILABLE');
-    const user = requireActiveUser(await findByAuth0Sub(deps.authPool, res.locals.verifiedSub as string, {
+    const user = requireActiveUser(await findById(deps.authPool, res.locals.verifiedSub as string, {
       requestId: res.locals.requestId as string, correlationId: res.locals.correlationId as string, service: 'lawware-auth',
     }));
     res.locals.internalUser = user;
     res.setHeader('Cache-Control', 'no-store');
     next();
   };
-  app.get('/api/v1/auth/me', authenticate(config), identity, (_req, res) => {
+  app.get('/api/v1/auth/me', authenticateSession, identity, (_req, res) => {
     res.json(res.locals.internalUser);
   });
-  app.get('/api/v1/users/me', authenticate(config), identity, async (_req, res) => {
+  app.get('/api/v1/auth/status', authenticateSession, async (_req, res) => {
+    if (!deps.authPool) throw new HttpError(503, 'IDENTITY_STORE_UNAVAILABLE');
+    const user = await findById(deps.authPool, res.locals.verifiedSub as string, {
+      requestId: res.locals.requestId as string, correlationId: res.locals.correlationId as string, service: 'lawware-auth',
+    });
+    if (!user) throw new HttpError(403, 'FORBIDDEN');
+    res.json({ estado: user.estado });
+  });
+  app.get('/api/v1/users/me', authenticateSession, identity, async (_req, res) => {
     if (!deps.authPool) throw new HttpError(503, 'IDENTITY_STORE_UNAVAILABLE');
     const profile = await findOwnProfile(deps.authPool, res.locals.verifiedSub as string, {
       requestId: res.locals.requestId as string, correlationId: res.locals.correlationId as string, service: 'lawware-auth',
@@ -82,7 +89,7 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
       userId,
     }, client => operation(client, userId));
   };
-  const protectedRoute = [authenticate(config), identity];
+  const protectedRoute = [authenticateSession, identity];
   const uuid = (value: string) => { if (!z.string().uuid().safeParse(value).success) throw new HttpError(400, 'INVALID_ID'); return value; };
   const editor = async <T>(res: express.Response, permission: Capability, operation: (c:pg.PoolClient,actor:string)=>Promise<T>) => {
     if (!config.editorDatabaseUrl || !deps.editorPool) throw new HttpError(503,'ADMIN_NOT_AVAILABLE');
@@ -102,9 +109,9 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
   app.get('/api/v1/admin/users/:id',...protectedRoute,async(req,res)=>res.json(await userAdmin(res,'ADMIN_USERS_READ',c=>adminUsers.details(c,uuid(req.params.id as string)))));
   app.get('/api/v1/admin/users/:id/roles',...protectedRoute,async(req,res)=>res.json({items:await userAdmin(res,'ADMIN_ROLES_READ',c=>adminUsers.roles(c,uuid(req.params.id as string)))}));
   app.post('/api/v1/admin/users/:id/activate',...protectedRoute,async(req,res)=>{input(z.object({confirmar:z.literal(true)}).strict(),req.body);res.json(await userAdmin(res,'ADMIN_USERS_ACTIVATE',c=>adminUsers.activate(c,uuid(req.params.id as string))));});
-  app.get('/api/v1/admin/session-state',authenticate(config),async (_req,res)=>{
+  app.get('/api/v1/admin/session-state',authenticateSession,async (_req,res)=>{
     if(!config.editorDatabaseUrl || !deps.authPool)throw new HttpError(503,'ADMIN_NOT_AVAILABLE');
-    const user=await findByAuth0Sub(deps.authPool,res.locals.verifiedSub as string,{requestId:res.locals.requestId as string,correlationId:res.locals.correlationId as string,service:'lawware-auth'});
+    const user=await findById(deps.authPool,res.locals.verifiedSub as string,{requestId:res.locals.requestId as string,correlationId:res.locals.correlationId as string,service:'lawware-auth'});
     res.json({estado:user?.estado??'NO_VINCULADA'});
   });
   app.get('/api/v1/admin/modules',...protectedRoute,async (_req,res)=>res.json({items:await editor(res,'ADMIN_CONTENT_READ',c=>admin.modules(c))}));
@@ -158,7 +165,7 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
   });
   const labPool = () => { if (!config.privacyDatabaseUrl || !deps.privacyPool) throw new HttpError(503, 'PRIVACY_NOT_AVAILABLE'); return deps.privacyPool; };
   app.get('/api/v1/privacy/lab/readiness',async(_req,res)=>{
-    if(!config.registrationOpen || !config.auth || !deps.authPool || !deps.privacyPool || !deps.appPool || !deps.progressPool)throw new HttpError(503,'PRIVACY_NOT_AVAILABLE');
+    if(!config.registrationOpen || !deps.localAuth || !deps.authPool || !deps.privacyPool || !deps.appPool || !deps.progressPool)throw new HttpError(503,'PRIVACY_NOT_AVAILABLE');
     const pools:[pg.Pool,RuntimeRole][]=[[deps.authPool,'lawware_auth_service'],[deps.privacyPool,'lawware_privacy_service'],[deps.appPool,'lawware_app'],[deps.progressPool,'lawware_progress_service']];
     for(const [pool,role] of pools){const c=await pool.connect();try{await assertRuntimeRole(c,role);}finally{c.release();}}
     for (const type of ['SIMPLIFICADO','INTEGRAL'] as const) {
@@ -183,23 +190,24 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
     if (!data.success) throw new HttpError(400, 'INVALID_INPUT');
     res.json(await saveDecisions(labPool(), labToken(req), data.data.decisiones));
   });
-  app.post('/api/v1/privacy/lab/link', authenticate(config), async (req, res) => {
+  app.post('/api/v1/privacy/lab/link', authenticateSession, async (req, res) => {
     if (!config.registrationOpen) throw new HttpError(503, 'REGISTRATION_NOT_AVAILABLE');
     const privacyPool = labPool();
     const token = labToken(req);
     const current = await getPreregistration(privacyPool, token);
     const notice = 'aviso' in current ? current.aviso : undefined;
-    if (!isLegalAcceptance(req.body, token, notice, config.legalAcceptanceSecret)) throw new HttpError(400, 'LEGAL_ACCEPTANCE_REQUIRED');
+    const legal = legalAcceptanceEvidence(req.body, token, notice, config.legalAcceptanceSecret);
+    if (!legal) throw new HttpError(400, 'LEGAL_ACCEPTANCE_REQUIRED');
     if (!deps.authPool) throw new HttpError(503, 'IDENTITY_STORE_UNAVAILABLE');
     res.json(await linkVerifiedRegistration(deps.authPool, privacyPool, res.locals.verifiedSub as string, token, {
       requestId: res.locals.requestId as string, correlationId: res.locals.correlationId as string, service: 'lawware-auth',
-    }));
+    }, legal));
   });
-  app.get('/api/v1/privacy/lab/account', authenticate(config), async (_req, res) => {
+  app.get('/api/v1/privacy/lab/account', authenticateSession, async (_req, res) => {
     if (!config.registrationOpen) throw new HttpError(503, 'REGISTRATION_NOT_AVAILABLE');
     labPool();
     if (!deps.authPool) throw new HttpError(503, 'IDENTITY_STORE_UNAVAILABLE');
-    const user = await findByAuth0Sub(deps.authPool, res.locals.verifiedSub as string, { requestId: res.locals.requestId as string, correlationId: res.locals.correlationId as string, service: 'lawware-auth' });
+    const user = await findById(deps.authPool, res.locals.verifiedSub as string, { requestId: res.locals.requestId as string, correlationId: res.locals.correlationId as string, service: 'lawware-auth' });
     res.json({ estado: user?.estado ?? 'NO_VINCULADA' });
   });
   app.post('/api/v1/academic/lessons/:id/progress', ...protectedRoute, async (req, res) => {

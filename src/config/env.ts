@@ -6,9 +6,9 @@ const schema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   HOST: z.enum(['127.0.0.1', '::1', '0.0.0.0', '::']).default('127.0.0.1'),
   CORS_ORIGINS: z.string().default(''),
-  AUTH0_ISSUER_BASE_URL: nonempty,
-  AUTH0_AUDIENCE: nonempty,
-  AUTH0_CLIENT_ID: nonempty,
+  LAWWARE_AUTH_SECRET: z.string().trim().min(32).optional(),
+  LAWWARE_AUTH_BASE_URL: nonempty,
+  LAWWARE_LOCAL_AUTH_ENABLED: z.enum(['0','1']).default('0'),
   AUTH_DATABASE_URL: nonempty,
   APP_DATABASE_URL: nonempty,
   PROGRESS_DATABASE_URL: nonempty,
@@ -28,7 +28,9 @@ export type AppConfig = {
   port: number;
   host: '127.0.0.1' | '::1' | '0.0.0.0' | '::';
   corsOrigins: string[];
-  auth?: { domain: string; issuer: string; audience: string; clientId: string };
+  authSecret?: string;
+  authBaseUrl?: string;
+  localAuthEnabled: boolean;
   authDatabaseUrl?: string;
   appDatabaseUrl?: string;
   progressDatabaseUrl?: string;
@@ -82,17 +84,12 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
       throw new Error('Origen CORS inválido');
     }
   }
-  const configured = [e.AUTH0_ISSUER_BASE_URL, e.AUTH0_AUDIENCE, e.AUTH0_CLIENT_ID].filter(Boolean).length;
-  if (configured !== 0 && configured !== 3) throw new Error('Configuración Auth0 incompleta');
-  let auth: AppConfig['auth'];
-  if (e.AUTH0_ISSUER_BASE_URL && e.AUTH0_AUDIENCE && e.AUTH0_CLIENT_ID) {
-    let issuer: URL;
-    try { issuer = new URL(e.AUTH0_ISSUER_BASE_URL); } catch { throw new Error('Emisor Auth0 inválido'); }
-    if (issuer.protocol !== 'https:' || issuer.pathname !== '/' || issuer.search || issuer.hash || issuer.username || issuer.password) {
-      throw new Error('Emisor Auth0 debe ser un origen HTTPS');
-    }
-    if (e.AUTH0_AUDIENCE === e.AUTH0_CLIENT_ID) throw new Error('La audiencia API debe ser distinta del cliente');
-    auth = { domain: issuer.host, issuer: issuer.origin + '/', audience: e.AUTH0_AUDIENCE, clientId: e.AUTH0_CLIENT_ID };
+  let authBaseUrl: string | undefined;
+  if (e.LAWWARE_AUTH_BASE_URL) {
+    let base: URL;
+    try { base = new URL(e.LAWWARE_AUTH_BASE_URL); } catch { throw new Error('URL de autenticación inválida'); }
+    if (!['http:', 'https:'].includes(base.protocol) || base.pathname !== '/' || base.search || base.hash || base.username || base.password || (e.NODE_ENV === 'production' && base.protocol !== 'https:')) throw new Error('URL de autenticación inválida');
+    authBaseUrl = base.origin;
   }
   for (const value of [e.AUTH_DATABASE_URL, e.APP_DATABASE_URL, e.PROGRESS_DATABASE_URL, e.GRADING_DATABASE_URL]) {
     if (value) {
@@ -113,14 +110,17 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
     const grading = new URL(e.GRADING_DATABASE_URL); const application = new URL(e.APP_DATABASE_URL);
     if (grading.username === application.username || grading.hostname !== application.hostname || grading.port !== application.port || grading.pathname !== application.pathname || grading.search || grading.hash) throw new Error('Calificación requiere un login separado en la misma base');
   }
-  if (e.NODE_ENV === 'production' && (!auth || !e.AUTH_DATABASE_URL || !e.APP_DATABASE_URL || !origins.length)) {
+  if (e.NODE_ENV === 'production' && (e.LAWWARE_LOCAL_AUTH_ENABLED !== '1' || !e.LAWWARE_AUTH_SECRET || !authBaseUrl || !e.AUTH_DATABASE_URL || !e.APP_DATABASE_URL || !origins.length)) {
     throw new Error('Configuración de producción incompleta');
   }
+  if (e.LAWWARE_LOCAL_AUTH_ENABLED === '1' && (!e.LAWWARE_AUTH_SECRET || !authBaseUrl || !e.AUTH_DATABASE_URL)) throw new Error('Autenticación local requiere secreto, URL y base de identidad');
   return {
     nodeEnv: e.NODE_ENV, port: e.PORT, host: e.HOST, corsOrigins: origins,
     registrationOpen: openRegistrationLab,
     ...(e.LAWWARE_LEGAL_ACCEPTANCE_SECRET ? { legalAcceptanceSecret: e.LAWWARE_LEGAL_ACCEPTANCE_SECRET } : {}),
-    ...(auth ? { auth } : {}),
+    ...(e.LAWWARE_AUTH_SECRET ? { authSecret: e.LAWWARE_AUTH_SECRET } : {}),
+    ...(authBaseUrl ? { authBaseUrl } : {}),
+    localAuthEnabled:e.LAWWARE_LOCAL_AUTH_ENABLED==='1',
     ...(e.AUTH_DATABASE_URL ? { authDatabaseUrl: e.AUTH_DATABASE_URL } : {}),
     ...(e.APP_DATABASE_URL ? { appDatabaseUrl: e.APP_DATABASE_URL } : {}),
     ...(e.PROGRESS_DATABASE_URL ? { progressDatabaseUrl: e.PROGRESS_DATABASE_URL } : {}),

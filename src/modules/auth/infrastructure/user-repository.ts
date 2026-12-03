@@ -3,10 +3,10 @@ import { withTransaction, type TransactionContext } from '../../../infrastructur
 
 export type InternalUser = { id_usuario: string; estado: string };
 
-export async function findByAuth0Sub(pool: pg.Pool, sub: string, context: TransactionContext): Promise<InternalUser | null> {
+export async function findById(pool: pg.Pool, userId: string, context: TransactionContext): Promise<InternalUser | null> {
   return withTransaction(pool, 'lawware_auth_service', context, async (client) => {
     const result = await client.query<InternalUser>(
-      'SELECT id_usuario, estado FROM lawware.usuario WHERE auth0_id = $1', [sub],
+      'SELECT id_usuario, estado FROM lawware.usuario WHERE id_usuario = $1::uuid', [userId],
     );
     return result.rows[0] ?? null;
   });

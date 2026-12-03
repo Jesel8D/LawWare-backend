@@ -11,22 +11,27 @@ const signedPayload = z.object({
   acceptedAt:z.number().int().safe(),
 }).strict();
 
-export function isLegalAcceptance(value:unknown, sessionToken:string, notice:{id_aviso:string;version:string}|undefined, signingKey:string|undefined, now=Date.now()):boolean {
-  if (!signingKey || !notice || !sessionToken) return false;
+export function legalAcceptanceEvidence(value:unknown, sessionToken:string, notice:{id_aviso:string;version:string}|undefined, signingKey:string|undefined, now=Date.now()):{version_terminos:string;fecha_aceptacion:Date}|null {
+  if (!signingKey || !notice || !sessionToken) return null;
   const input=legalAcceptance.safeParse(value);
-  if (!input.success) return false;
+  if (!input.success) return null;
   const [encoded,signature,extra]=input.data.aceptacion_firmada.split('.');
-  if (!encoded || !signature || extra!==undefined) return false;
+  if (!encoded || !signature || extra!==undefined) return null;
   const expected=createHmac('sha256',signingKey).update(encoded).digest();
   let received:Buffer;
-  try { received=Buffer.from(signature,'base64url'); } catch { return false; }
-  if (received.length!==expected.length || !timingSafeEqual(received,expected)) return false;
+  try { received=Buffer.from(signature,'base64url'); } catch { return null; }
+  if (received.length!==expected.length || !timingSafeEqual(received,expected)) return null;
   let payload:unknown;
-  try { payload=JSON.parse(Buffer.from(encoded,'base64url').toString('utf8')); } catch { return false; }
+  try { payload=JSON.parse(Buffer.from(encoded,'base64url').toString('utf8')); } catch { return null; }
   const parsed=signedPayload.safeParse(payload);
-  if (!parsed.success) return false;
+  if (!parsed.success) return null;
   const item=parsed.data;
-  return item.sessionHash===createHash('sha256').update(sessionToken).digest('hex')
+  if (!(item.sessionHash===createHash('sha256').update(sessionToken).digest('hex')
     && item.noticeId===notice.id_aviso && item.noticeVersion===notice.version
-    && item.termsVersion===termsVersion && item.acceptedAt<=now && now-item.acceptedAt<=86_400_000;
+    && item.termsVersion===termsVersion && item.acceptedAt<=now && now-item.acceptedAt<=86_400_000)) return null;
+  return {version_terminos:item.termsVersion,fecha_aceptacion:new Date(item.acceptedAt)};
+}
+
+export function isLegalAcceptance(value:unknown, sessionToken:string, notice:{id_aviso:string;version:string}|undefined, signingKey:string|undefined, now=Date.now()):boolean {
+  return legalAcceptanceEvidence(value,sessionToken,notice,signingKey,now) !== null;
 }

@@ -1,3 +1,5 @@
-# Auth
+# Autenticación local
 
-Verifica el access token con el SDK de Auth0, obtiene el `sub`, consulta la identidad interna por `usuario.auth0_id` mediante el servicio técnico y solo admite usuarios `ACTIVO`. No crea usuarios, no asocia cuentas por correo y no concede permisos de aplicación. El caso de uso devuelve una respuesta mínima con UUID y estado. El usuario informó un recorrido con el proveedor real; no se capturó directamente el token ni la respuesta 200 de identidad.
+Better Auth verifica correo y contraseña y mantiene sesiones en cookies HTTP-only. La sesión se resuelve en el backend a `usuario.id_usuario`; el cliente no suministra identificadores ni permisos.
+
+El alta exige una sesión provisional, decisiones requeridas y aceptación legal con firma vigente. La cuenta queda en `PENDIENTE_REGISTRO` hasta activación por un rol autorizado. Sin un servicio de correo, LawWare no declara verificado el correo ni activa la cuenta automáticamente.

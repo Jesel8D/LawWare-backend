@@ -1,12 +1,12 @@
 # LawWare Backend
 
-Backend en desarrollo como **monolito modular** con Node.js 24, TypeScript, Express y PostgreSQL. Implementa validación de tokens Auth0 en servidor, identidad interna, capacidades, catálogo y progreso académicos, registro de aviso/decisiones, administración de cuentas sintéticas y dilemas. El entorno integrado local responde listo para Privacy, Administración y autorregistro académico. Las propuestas SQL 03, 06, 07, 08 y 09 siguen siendo propuestas de laboratorio; la propuesta 09 fue aplicada solo en la base local integrada y no cambió el esquema v2.1 canónico. La prueba Auth0 con una identidad nueva está en curso. No existe aprobación para producción.
+Backend en desarrollo como **monolito modular** con Node.js 24, TypeScript, Express, Better Auth y PostgreSQL. La autenticación usa correo y contraseña, sesiones en cookies seguras y una identidad interna; no depende de un proveedor externo. Las cuentas nuevas requieren aceptación legal firmada y quedan pendientes de activación autorizada antes de recibir permisos académicos. No existe aprobación institucional del aviso ni autorización para producción.
 
 El SQL v2.1 y sus pruebas son la fuente de verdad en [LawWare-database](https://github.com/Jesel8D/LawWare-database); las decisiones y el estado general están en [LawWare-context](https://github.com/Jesel8D/LawWare-context). Render es el alojamiento previsto y requiere validación posterior. Se conservan los [contratos de integración](docs/CONTRATOS_INTEGRACION.md).
 
 ## Inicio local
 
-Requisitos: Node 24 y npm. No se necesitan credenciales para ejecutar las pruebas unitarias, iniciar el proceso o consultar `/health`; sin configuración Auth0, la ruta protegida permanece cerrada.
+Requisitos: Node 24.15 o posterior y npm. No se necesitan credenciales para ejecutar pruebas unitarias, iniciar el proceso o consultar `/health`; la autenticación protegida permanece cerrada salvo que `LAWWARE_LOCAL_AUTH_ENABLED=1` y se hayan aplicado las migraciones v2.2 en una base autorizada.
 
 ```powershell
 npm.cmd ci
@@ -18,11 +18,11 @@ npm.cmd run test:smoke
 npm.cmd run dev
 ```
 
-En otros entornos use `npm` en lugar de `npm.cmd`. `GET /health` indica únicamente que el proceso responde. `GET /api/v1/auth/me` requiere un access token válido y un usuario interno activo. Las variables disponibles, incluidas las credenciales separadas de Auth y aplicación, están en `.env.example`; no se deben incluir secretos reales en el repositorio.
+En otros entornos use `npm` en lugar de `npm.cmd`. `GET /health` indica únicamente que el proceso responde. `POST /api/v1/authentication/sign-up/email` crea una cuenta local solo después de validar el prerregistro y la aceptación firmada; `POST /api/v1/authentication/sign-in/email` inicia sesión y `GET /api/v1/auth/me` exige una cookie válida y una cuenta activa. Las variables disponibles están en `.env.example`; no se deben incluir secretos reales en el repositorio.
 
 Para el laboratorio integrado conservado, desde la raíz de LawWare use `scripts/start-local-lab.ps1 -Entorno integrado -Servicio todo`. Comprueba primero que 3000 y 3001 estén libres; el script no crea ni elimina bases. El nombre de la base integrada y el procedimiento de prueba están en [la guía del MVP local](docs/development/GUIA_REGISTRO_INTEGRADO_LAB.md).
 
-Para configurar servicios en desarrollo, copie `.env.example` a `.env` y complete allí los valores del entorno autorizado. `.env` está ignorado por Git. Configure `AUTH0_ISSUER_BASE_URL`, `AUTH0_AUDIENCE` y `AUTH0_CLIENT_ID` conjuntamente; los pools de Auth, aplicación y progreso requieren logins técnicos separados. El autorregistro se mantiene cerrado por defecto y solo se habilita en el laboratorio integrado local; el backend deriva el único rol académico permitido.
+Para configurar servicios en desarrollo, copie `.env.example` a `.env` y complete allí la URL de autenticación, un secreto aleatorio de al menos 32 bytes y las conexiones técnicas separadas de PostgreSQL. `.env` está ignorado por Git. La autenticación permanece cerrada por defecto y solo se habilita con una migración local compatible; el navegador nunca decide el estado de cuenta ni asigna roles.
 
 La integración de PostgreSQL se ejecuta aparte mediante `npm.cmd run test:db` con el clúster local aislado y el repositorio de base de datos hermano. La prueba crea una base y roles sintéticos temporales; no se ejecuta automáticamente sin ese entorno. Consulte [pruebas locales](docs/development/PRUEBAS.md).
 

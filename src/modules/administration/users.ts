@@ -14,6 +14,6 @@ export async function roles(c:pg.PoolClient,id:string) {
   await details(c,id);return (await c.query("SELECT r.codigo AS rol,p.codigo AS permiso FROM lawware.usuario_rol ur JOIN lawware.rol r USING(id_rol) LEFT JOIN lawware.rol_permiso rp USING(id_rol) LEFT JOIN lawware.permiso p ON p.id_permiso=rp.id_permiso AND p.estado='ACTIVO' WHERE ur.id_usuario=$1 AND ur.estado='ACTIVO' AND r.estado='ACTIVO' AND ur.fecha_asignacion<=statement_timestamp() AND (ur.fecha_fin IS NULL OR ur.fecha_fin>statement_timestamp()) ORDER BY r.codigo,p.codigo",[id])).rows;
 }
 export async function activate(c:pg.PoolClient,id:string) {
-  try {await c.query('SELECT lawware.fn_admin_activar_sintetico($1)',[id]);}catch(e){if(typeof e==='object'&&e!==null&&'code' in e){if(e.code==='P0001')throw new HttpError(409,'NOT_ELIGIBLE');if(e.code==='42501')throw new HttpError(403,'FORBIDDEN');}throw e;}
+  try {await c.query('SELECT lawware.fn_admin_activar_cuenta_local($1)',[id]);}catch(e){if(typeof e==='object'&&e!==null&&'code' in e){if(e.code==='P0001')throw new HttpError(409,'NOT_ELIGIBLE');if(e.code==='42501')throw new HttpError(403,'FORBIDDEN');}throw e;}
   return {estado:'ACTIVO'};
 }

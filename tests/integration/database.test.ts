@@ -8,7 +8,7 @@ import { createApp } from '../../src/app.js';
 import { loadConfig } from '../../src/config/env.js';
 import { createPool } from '../../src/infrastructure/database/pool.js';
 import { withTransaction } from '../../src/infrastructure/database/transaction.js';
-import { findByAuth0Sub } from '../../src/modules/auth/infrastructure/user-repository.js';
+import { findById } from '../../src/modules/auth/infrastructure/user-repository.js';
 
 const authUrl = process.env.LAWWARE_TEST_AUTH_URL;
 const appUrl = process.env.LAWWARE_TEST_APP_URL;
@@ -53,10 +53,10 @@ describe.skipIf(!enabled)('PostgreSQL 17 local integration with separate technic
   });
   afterAll(async () => { await Promise.all([authPool?.end(), appPool?.end(), ownerPool?.end(), mixedPool?.end()]); });
 
-  it('resolves Auth0 subjects using the auth service and does not expose other IDs', async () => {
+  it('resolves local account IDs using the auth service and does not expose other IDs', async () => {
     const context = { requestId: ctx().requestId, correlationId: ctx().correlationId, service: 'lawware-auth' as const };
-    expect(await findByAuth0Sub(authPool, 'auth0|fixture-a', context)).toEqual({ id_usuario: a, estado: 'ACTIVO' });
-    expect(await findByAuth0Sub(authPool, 'auth0|unknown', context)).toBeNull();
+    expect(await findById(authPool, a, context)).toEqual({ id_usuario: a, estado: 'ACTIVO' });
+    expect(await findById(authPool, '90000000-0000-4000-8000-000000000099', context)).toBeNull();
   });
   it('runs authenticated HTTP requests concurrently for two users against real PostgreSQL', async () => {
     const config = loadConfig({ NODE_ENV: 'test', AUTH0_ISSUER_BASE_URL: issuer, AUTH0_AUDIENCE: audience, AUTH0_CLIENT_ID: 'fixture-client' });

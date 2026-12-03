@@ -3,8 +3,8 @@ import type pg from 'pg';
 import { assertRuntimeRole } from '../../../infrastructure/database/pool.js';
 import { HttpError } from '../../../shared/errors/http-error.js';
 import { validateDecisions } from '../application/validate-decisions.js';
-import { withTransaction, type TransactionContext } from '../../../infrastructure/database/transaction.js';
-import { findByAuth0Sub } from '../../auth/infrastructure/user-repository.js';
+import type { TransactionContext } from '../../../infrastructure/database/transaction.js';
+import { findById } from '../../auth/infrastructure/user-repository.js';
 
 type Decision = { id: string; aceptada: boolean };
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -86,37 +86,21 @@ export async function getPreregistration(pool: pg.Pool, token: string) {
   });
 }
 
-export async function linkVerifiedRegistration(authPool: pg.Pool, privacyPool: pg.Pool, sub: string, token: string, context: TransactionContext) {
-  const existingUser = await findByAuth0Sub(authPool, sub, context);
+export async function linkVerifiedRegistration(authPool: pg.Pool, privacyPool: pg.Pool, userId: string, token: string, context: TransactionContext, legal: {version_terminos:string;fecha_aceptacion:Date}) {
+  const existingUser = await findById(authPool, userId, context);
   const current = await getPreregistration(privacyPool, token);
   if ('estado' in current) {
-    if (current.estado !== 'VINCULADO' || !existingUser || !['PENDIENTE_REGISTRO','ACTIVO'].includes(existingUser.estado)) throw new HttpError(409, 'ACCOUNT_NOT_ELIGIBLE');
-    return transaction(privacyPool, tokenHash(token), async client => {
-      const presentation = await client.query<{id_presentacion:string;id_usuario:string|null}>("SELECT id_presentacion,id_usuario FROM lawware.aviso_presentacion WHERE hash_token_vinculacion=$1 AND fecha_presentacion + interval '24 hours' > clock_timestamp() FOR UPDATE", [tokenHash(token)]);
-      const linkedPresentation = presentation.rows[0];
-      if (!linkedPresentation || linkedPresentation.id_usuario !== existingUser.id_usuario) throw new HttpError(409, 'OPERATION_CONFLICT');
-      await client.query("SELECT set_config('app.user_id',$1,true)", [existingUser.id_usuario]);
-      const result = await client.query<{estado:string}>('SELECT lawware.fn_completar_registro_academico($1,$2,$3) AS estado', [linkedPresentation.id_presentacion, existingUser.id_usuario, token]);
-      return { estado:result.rows[0]!.estado };
-    });
+    if (current.estado !== 'VINCULADO' || !existingUser) throw new HttpError(409, 'ACCOUNT_NOT_ELIGIBLE');
+    return { estado: existingUser.estado };
   }
   if (!current.confirmado) throw new HttpError(409, 'DECISIONS_REQUIRED');
-  const user = await withTransaction(authPool, 'lawware_auth_service', context, async client => {
-    const found = await client.query<{id_usuario:string;estado:string}>('SELECT id_usuario,estado FROM lawware.usuario WHERE auth0_id=$1', [sub]);
-    if (found.rowCount) return found.rows[0];
-    const syntheticEmail = `registro-${hash(sub)}@example.invalid`;
-    const inserted = await client.query<{id_usuario:string;estado:string}>("INSERT INTO lawware.usuario(auth0_id,nombre,correo,estado) VALUES($1,'Estudiante de laboratorio',$2,'PENDIENTE_REGISTRO') ON CONFLICT(auth0_id) DO NOTHING RETURNING id_usuario,estado", [sub, syntheticEmail]);
-    if (inserted.rowCount) return inserted.rows[0];
-    return (await client.query<{id_usuario:string;estado:string}>('SELECT id_usuario,estado FROM lawware.usuario WHERE auth0_id=$1', [sub])).rows[0];
-  });
-  if (!user || !['PENDIENTE_REGISTRO','ACTIVO'].includes(user.estado)) throw new HttpError(409, 'ACCOUNT_NOT_ELIGIBLE');
+  if (!existingUser || existingUser.estado !== 'PENDIENTE_REGISTRO') throw new HttpError(409, 'ACCOUNT_NOT_ELIGIBLE');
   return transaction(privacyPool, tokenHash(token), async client => {
-    const presentation = await client.query('SELECT id_presentacion,id_usuario FROM lawware.aviso_presentacion WHERE hash_token_vinculacion=$1 AND fecha_presentacion + interval \'24 hours\' > clock_timestamp() FOR UPDATE', [tokenHash(token)]);
-    const pendingPresentation = presentation.rows[0];
-    if (!pendingPresentation) throw new HttpError(404, 'NOT_FOUND');
-    if (pendingPresentation.id_usuario) throw new HttpError(409, 'OPERATION_CONFLICT');
-    await client.query("SELECT set_config('app.user_id',$1,true)", [user.id_usuario]);
-    const result = await client.query<{estado:string}>('SELECT lawware.fn_completar_registro_academico($1,$2,$3) AS estado', [pendingPresentation.id_presentacion, user.id_usuario, token]);
-    return { estado:result.rows[0]!.estado };
+    await client.query("SELECT set_config('app.user_id',$1,true)", [existingUser.id_usuario]);
+    const linked = await client.query<{id_presentacion:string;linked:boolean}>("SELECT id_presentacion,lawware.fn_vincular_prerregistro(id_presentacion,$1,$2) AS linked FROM lawware.aviso_presentacion WHERE hash_token_vinculacion=$3 AND fecha_presentacion + interval '24 hours' > clock_timestamp()", [existingUser.id_usuario,token,tokenHash(token)]);
+    if (!linked.rowCount || !linked.rows[0]?.linked) throw new HttpError(404, 'NOT_FOUND');
+    await client.query('INSERT INTO lawware.aceptacion_legal(id_presentacion,id_usuario,version_terminos,fecha_aceptacion) VALUES($1,$2,$3,$4)', [linked.rows[0].id_presentacion,existingUser.id_usuario,legal.version_terminos,legal.fecha_aceptacion]);
+    await client.query('SELECT lawware.fn_minimizar_ip_presentacion($1)', [linked.rows[0].id_presentacion]);
+    return { estado: existingUser.estado };
   });
 }
