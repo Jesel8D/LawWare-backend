@@ -37,6 +37,7 @@ La integración de PostgreSQL se ejecuta aparte mediante `npm.cmd run test:db` c
 - [Guía de demostración funcional y bloqueos](docs/development/GUIA_DEMOSTRACION_FUNCIONAL.md)
 - [Resultados del vertical académico](docs/development/RESULTADOS_VERTICAL.md)
 - [Implementación candidata de autenticación local](../LawWare-context/reports/AUTENTICACION_LOCAL_2026-12-02.md)
+- [Estado técnico actual y pendientes externos](../LawWare-context/reports/ESTADO_ACTUAL_2026-12-02.md)
 - [Prueba propuesta de aislamiento con dos usuarios](docs/proposals/PRUEBA_AISLAMIENTO_DOS_USUARIOS.md)
 - [Resultados de esta etapa](docs/development/RESULTADOS_LOCALES.md)
 - [Propuestas para los repositorios hermanos](docs/architecture/PROPUESTAS_CRUZADAS.md)

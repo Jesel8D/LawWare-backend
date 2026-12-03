@@ -11,7 +11,7 @@ npm.cmd test
 npm.cmd run test:smoke
 ```
 
-`npm test` ejecuta unitarias y HTTP con un emisor/JWKS simulado; los casos PostgreSQL aparecen como omitidos si no se invoca la preparación local. `test:smoke` requiere la compilación previa y arranca un proceso local sin credenciales, comprueba `/health` y 401 de la ruta protegida. El cierre ordenado del listener y pools tiene prueba unitaria independiente. El workflow de GitHub prepara estas mismas comprobaciones sin secretos; aún no se ha ejecutado allí y no incluye PostgreSQL.
+`npm test` ejecuta unitarias y HTTP con un emisor/JWKS simulado; los casos PostgreSQL aparecen como omitidos si no se invoca la preparación local. `test:smoke` requiere la compilación previa y arranca un proceso local sin credenciales, comprueba `/health` y que la ruta protegida devuelva `503 AUTH_NOT_CONFIGURED` mientras Better Auth está deshabilitado. El cierre ordenado del listener y pools tiene prueba unitaria independiente. El workflow de GitHub prepara estas mismas comprobaciones sin secretos; aún no se ha ejecutado allí y no incluye PostgreSQL.
 
 Para la integración real con **PostgreSQL local**, conserve `LawWare-database/` como repositorio hermano y el clúster aislado en `../_local/temporary/pg-local`. El clúster de pruebas usa `trust`: mientras esté activo, cualquier usuario local puede suplantar un rol. Solo usar datos ficticios y un equipo de desarrollo confiable. Desde la raíz compartida `LawWare/`:
 

@@ -19,13 +19,14 @@ try {
   let response;
   for (let i = 0; i < 60; i++) {
     if (child.exitCode !== null) throw new Error('El servidor terminó antes de responder');
-    try { response = await fetch(`http://127.0.0.1:${port}/health`); break; }
+    try { response = await fetch(`http://127.0.0.1:${port}/health`, { headers: { connection: 'close' } }); break; }
     catch { await delay(100); }
   }
   if (!response || response.status !== 200 || (await response.json()).status !== 'ok') throw new Error('Falló /health');
-  const protectedResponse = await fetch(`http://127.0.0.1:${port}/api/v1/auth/me`);
-  if (protectedResponse.status !== 401) throw new Error('Ruta protegida sin token no devolvió 401');
-  console.log('OK: proceso HTTP iniciado, /health responde y Auth rechaza sin token');
+  const protectedResponse = await fetch(`http://127.0.0.1:${port}/api/v1/auth/me`, { headers: { connection: 'close' } });
+  const protectedBody = await protectedResponse.json();
+  if (protectedResponse.status !== 503 || protectedBody.error !== 'AUTH_NOT_CONFIGURED') throw new Error('Auth no configurado no quedó cerrado con 503');
+  console.log('OK: proceso HTTP iniciado, /health responde y Auth permanece cerrado sin configuración');
 } finally {
   if (child.exitCode === null && child.signalCode === null) {
     const exited = new Promise((resolveExit) => child.once('exit', resolveExit));
