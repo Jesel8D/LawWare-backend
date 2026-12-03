@@ -12,9 +12,11 @@ const schema = z.object({
   AUTH_DATABASE_URL: nonempty,
   APP_DATABASE_URL: nonempty,
   PROGRESS_DATABASE_URL: nonempty,
+  GRADING_DATABASE_URL: nonempty,
   PRIVACY_DATABASE_URL: nonempty,
   LAWWARE_PRIVACY_LAB: z.enum(['0', '1']).default('0'),
   LAWWARE_OPEN_ACADEMIC_REGISTRATION: z.enum(['0', '1']).default('0'),
+  LAWWARE_LEGAL_ACCEPTANCE_SECRET: z.string().trim().min(32).optional(),
   EDITOR_DATABASE_URL: nonempty,
   USER_ADMIN_DATABASE_URL: nonempty,
   LAWWARE_ADMIN_LAB: z.enum(['0', '1']).default('0'),
@@ -30,12 +32,14 @@ export type AppConfig = {
   authDatabaseUrl?: string;
   appDatabaseUrl?: string;
   progressDatabaseUrl?: string;
+  gradingDatabaseUrl?: string;
   privacyDatabaseUrl?: string;
   editorDatabaseUrl?: string;
   userAdminDatabaseUrl?: string;
   dilemmaLab?: boolean;
   integratedLab?: boolean;
   registrationOpen: boolean;
+  legalAcceptanceSecret?: string;
 };
 
 function clean(value: string | undefined): string | undefined {
@@ -50,10 +54,11 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
   const integrated = e.LAWWARE_ADMIN_LAB === '1' && e.LAWWARE_PRIVACY_LAB === '1';
   const openRegistrationLab = e.NODE_ENV === 'development' && e.LAWWARE_PRIVACY_LAB === '1' && e.LAWWARE_OPEN_ACADEMIC_REGISTRATION === '1';
   if (e.LAWWARE_OPEN_ACADEMIC_REGISTRATION === '1' && !openRegistrationLab) throw new Error('Open academic registration requires local development and Privacy');
+  if (openRegistrationLab && !e.LAWWARE_LEGAL_ACCEPTANCE_SECRET) throw new Error('El registro requiere la firma compartida de aceptación legal');
   if(e.LAWWARE_DILEMMA_LAB==='1' && (e.LAWWARE_ADMIN_LAB!=='1'||!e.PROGRESS_DATABASE_URL))throw new Error('Dilemas requieren laboratorio independiente');
   if (e.LAWWARE_ADMIN_LAB === '1') {
     if (e.NODE_ENV !== 'development' || e.HOST !== '127.0.0.1' || !e.EDITOR_DATABASE_URL || !e.AUTH_DATABASE_URL || !e.APP_DATABASE_URL) throw new Error('Administración requiere laboratorio local aislado');
-    const urls = [e.EDITOR_DATABASE_URL, e.AUTH_DATABASE_URL, e.APP_DATABASE_URL, e.PROGRESS_DATABASE_URL,e.USER_ADMIN_DATABASE_URL,...(integrated?[e.PRIVACY_DATABASE_URL]:[])].filter((x): x is string => !!x).map(value => { try { return new URL(value); } catch { throw new Error('URL de laboratorio inválida'); } });
+    const urls = [e.EDITOR_DATABASE_URL, e.AUTH_DATABASE_URL, e.APP_DATABASE_URL, e.PROGRESS_DATABASE_URL,e.GRADING_DATABASE_URL,e.USER_ADMIN_DATABASE_URL,...(integrated?[e.PRIVACY_DATABASE_URL]:[])].filter((x): x is string => !!x).map(value => { try { return new URL(value); } catch { throw new Error('URL de laboratorio inválida'); } });
     const first = urls[0]!;
     if (urls.some(u => !['postgres:', 'postgresql:'].includes(u.protocol) || u.hostname !== '127.0.0.1' || u.port !== '55439' || u.pathname !== first.pathname || u.search || u.hash || !/^\/lawware_admin_lab_[a-f0-9]{12}$/.test(u.pathname)) || new Set(urls.map(u => u.username)).size !== urls.length) throw new Error('Pools administrativos requieren identidades y base local aisladas');
   } else if (e.EDITOR_DATABASE_URL || e.USER_ADMIN_DATABASE_URL) throw new Error('Administración solo disponible en laboratorio administrativo');
@@ -89,7 +94,7 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
     if (e.AUTH0_AUDIENCE === e.AUTH0_CLIENT_ID) throw new Error('La audiencia API debe ser distinta del cliente');
     auth = { domain: issuer.host, issuer: issuer.origin + '/', audience: e.AUTH0_AUDIENCE, clientId: e.AUTH0_CLIENT_ID };
   }
-  for (const value of [e.AUTH_DATABASE_URL, e.APP_DATABASE_URL, e.PROGRESS_DATABASE_URL]) {
+  for (const value of [e.AUTH_DATABASE_URL, e.APP_DATABASE_URL, e.PROGRESS_DATABASE_URL, e.GRADING_DATABASE_URL]) {
     if (value) {
       let url: URL;
       try { url = new URL(value); } catch { throw new Error('URL PostgreSQL inválida'); }
@@ -102,16 +107,24 @@ export function loadConfig(source: NodeJS.ProcessEnv): AppConfig {
     throw new Error('Las identidades técnicas de Auth y aplicación deben ser distintas');
   }
   if (e.PROGRESS_DATABASE_URL && [e.AUTH_DATABASE_URL, e.APP_DATABASE_URL].includes(e.PROGRESS_DATABASE_URL)) throw new Error('La identidad de progreso debe ser distinta');
+  if (e.GRADING_DATABASE_URL && [e.AUTH_DATABASE_URL, e.APP_DATABASE_URL, e.PROGRESS_DATABASE_URL, e.PRIVACY_DATABASE_URL].includes(e.GRADING_DATABASE_URL)) throw new Error('La identidad de calificación debe ser distinta');
+  if (e.GRADING_DATABASE_URL) {
+    if (!e.APP_DATABASE_URL) throw new Error('Calificación requiere una base de aplicación configurada');
+    const grading = new URL(e.GRADING_DATABASE_URL); const application = new URL(e.APP_DATABASE_URL);
+    if (grading.username === application.username || grading.hostname !== application.hostname || grading.port !== application.port || grading.pathname !== application.pathname || grading.search || grading.hash) throw new Error('Calificación requiere un login separado en la misma base');
+  }
   if (e.NODE_ENV === 'production' && (!auth || !e.AUTH_DATABASE_URL || !e.APP_DATABASE_URL || !origins.length)) {
     throw new Error('Configuración de producción incompleta');
   }
   return {
     nodeEnv: e.NODE_ENV, port: e.PORT, host: e.HOST, corsOrigins: origins,
     registrationOpen: openRegistrationLab,
+    ...(e.LAWWARE_LEGAL_ACCEPTANCE_SECRET ? { legalAcceptanceSecret: e.LAWWARE_LEGAL_ACCEPTANCE_SECRET } : {}),
     ...(auth ? { auth } : {}),
     ...(e.AUTH_DATABASE_URL ? { authDatabaseUrl: e.AUTH_DATABASE_URL } : {}),
     ...(e.APP_DATABASE_URL ? { appDatabaseUrl: e.APP_DATABASE_URL } : {}),
     ...(e.PROGRESS_DATABASE_URL ? { progressDatabaseUrl: e.PROGRESS_DATABASE_URL } : {}),
+    ...(e.GRADING_DATABASE_URL ? { gradingDatabaseUrl: e.GRADING_DATABASE_URL } : {}),
     ...(e.LAWWARE_PRIVACY_LAB === '1' && e.PRIVACY_DATABASE_URL ? { privacyDatabaseUrl: e.PRIVACY_DATABASE_URL } : {}),
     ...(e.LAWWARE_ADMIN_LAB === '1' && e.EDITOR_DATABASE_URL ? { editorDatabaseUrl: e.EDITOR_DATABASE_URL } : {}),
     ...(e.LAWWARE_ADMIN_LAB === '1' && e.USER_ADMIN_DATABASE_URL ? { userAdminDatabaseUrl: e.USER_ADMIN_DATABASE_URL } : {}),

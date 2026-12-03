@@ -24,8 +24,9 @@ import * as admin from './modules/administration/academic.js';
 import * as adminUsers from './modules/administration/users.js';
 import * as adminDilemmas from './modules/administration/dilemmas.js';
 import { mapDilemmaFailure } from './modules/dilemmas/application/map-dilemma-failure.js';
+import { evaluationSubmission, listPublishedEvaluations, publishedQuestions, submitEvaluation } from './modules/evaluations/infrastructure/evaluation-repository.js';
 
-type Dependencies = { authPool?: pg.Pool; appPool?: pg.Pool; progressPool?: pg.Pool; privacyPool?: pg.Pool; editorPool?: pg.Pool; userAdminPool?: pg.Pool; oidcFetch?: typeof fetch; logger?: SecurityLogger };
+type Dependencies = { authPool?: pg.Pool; appPool?: pg.Pool; progressPool?: pg.Pool; gradingPool?: pg.Pool; privacyPool?: pg.Pool; editorPool?: pg.Pool; userAdminPool?: pg.Pool; oidcFetch?: typeof fetch; logger?: SecurityLogger };
 
 export function createApp(config: AppConfig, deps: Dependencies = {}): express.Express {
   const app = express();
@@ -70,6 +71,16 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
   const appTransaction = async <T>(res: express.Response, operation: (client: pg.PoolClient) => Promise<T>): Promise<T> => {
     if (!deps.appPool) throw new HttpError(503, 'APPLICATION_STORE_UNAVAILABLE');
     return withTransaction(deps.appPool, 'lawware_app', { requestId: res.locals.requestId as string, correlationId: res.locals.correlationId as string, service: 'lawware-api', userId: (res.locals.internalUser as { id_usuario: string }).id_usuario }, operation);
+  };
+  const gradingTransaction = async <T>(res: express.Response, operation: (client: pg.PoolClient, userId: string) => Promise<T>): Promise<T> => {
+    if (!config.gradingDatabaseUrl || !deps.gradingPool) throw new HttpError(503, 'EVALUATIONS_NOT_AVAILABLE');
+    const userId = (res.locals.internalUser as { id_usuario: string }).id_usuario;
+    return withTransaction(deps.gradingPool, 'lawware_grading_service', {
+      requestId: res.locals.requestId as string,
+      correlationId: res.locals.correlationId as string,
+      service: 'lawware-api',
+      userId,
+    }, client => operation(client, userId));
   };
   const protectedRoute = [authenticate(config), identity];
   const uuid = (value: string) => { if (!z.string().uuid().safeParse(value).success) throw new HttpError(400, 'INVALID_ID'); return value; };
@@ -116,6 +127,19 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
   app.get('/api/v1/academic/modules/:id/lessons', ...protectedRoute, async (req, res) => { const id = uuid(req.params.id as string); res.json({ items: await appTransaction(res, c => listLessons(c, id)) }); });
   app.get('/api/v1/academic/lessons/:id', ...protectedRoute, async (req, res) => { const id = uuid(req.params.id as string); res.json(await appTransaction(res, c => lesson(c, id))); });
   app.get('/api/v1/academic/progress', ...protectedRoute, async (_req, res) => { const id = (res.locals.internalUser as { id_usuario: string }).id_usuario; res.json({ items: await appTransaction(res, c => progress(c, id)) }); });
+  app.get('/api/v1/academic/evaluations', ...protectedRoute, async (_req, res) => {
+    res.json({ items: await appTransaction(res, listPublishedEvaluations) });
+  });
+  app.get('/api/v1/academic/evaluations/:id/questions', ...protectedRoute, async (req, res) => {
+    const id = uuid(req.params.id as string);
+    res.json(await appTransaction(res, client => publishedQuestions(client, id)));
+  });
+  app.post('/api/v1/academic/evaluations/:id/submit', ...protectedRoute, async (req, res) => {
+    const id = uuid(req.params.id as string);
+    const submission = input(evaluationSubmission, req.body);
+    await appTransaction(res, client => requireCapability(client, 'ACADEMIC_READ'));
+    res.status(201).json(await gradingTransaction(res, (client, userId) => submitEvaluation(client, userId, id, submission)));
+  });
   const dilemmaTx=async<T>(res:express.Response,permission:Capability,operation:(c:pg.PoolClient)=>Promise<T>)=>{
     if(!config.progressDatabaseUrl||!deps.progressPool||!config.dilemmaLab)throw new HttpError(503,'DILEMMA_NOT_AVAILABLE');
     return withTransaction(deps.progressPool,'lawware_progress_service',{requestId:res.locals.requestId as string,correlationId:res.locals.correlationId as string,service:'lawware-api',userId:(res.locals.internalUser as {id_usuario:string}).id_usuario},async c=>{await requireCapability(c,permission);if(permission==='DILEMMA_RESPOND')await requireCapability(c,'DILEMMA_READ');return operation(c);});
@@ -161,10 +185,13 @@ export function createApp(config: AppConfig, deps: Dependencies = {}): express.E
   });
   app.post('/api/v1/privacy/lab/link', authenticate(config), async (req, res) => {
     if (!config.registrationOpen) throw new HttpError(503, 'REGISTRATION_NOT_AVAILABLE');
-    if (!isLegalAcceptance(req.body)) throw new HttpError(400, 'INVALID_INPUT');
     const privacyPool = labPool();
+    const token = labToken(req);
+    const current = await getPreregistration(privacyPool, token);
+    const notice = 'aviso' in current ? current.aviso : undefined;
+    if (!isLegalAcceptance(req.body, token, notice, config.legalAcceptanceSecret)) throw new HttpError(400, 'LEGAL_ACCEPTANCE_REQUIRED');
     if (!deps.authPool) throw new HttpError(503, 'IDENTITY_STORE_UNAVAILABLE');
-    res.json(await linkVerifiedRegistration(deps.authPool, privacyPool, res.locals.verifiedSub as string, labToken(req), {
+    res.json(await linkVerifiedRegistration(deps.authPool, privacyPool, res.locals.verifiedSub as string, token, {
       requestId: res.locals.requestId as string, correlationId: res.locals.correlationId as string, service: 'lawware-auth',
     }));
   });

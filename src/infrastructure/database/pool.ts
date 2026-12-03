@@ -4,7 +4,7 @@ export function createPool(connectionString: string, max = 10): pg.Pool {
   return new pg.Pool({ connectionString, max, connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000 });
 }
 
-export type RuntimeRole = 'lawware_auth_service' | 'lawware_app' | 'lawware_progress_service' | 'lawware_privacy_service' | 'lawware_editor_service' | 'lawware_admin_service';
+export type RuntimeRole = 'lawware_auth_service' | 'lawware_app' | 'lawware_progress_service' | 'lawware_grading_service' | 'lawware_privacy_service' | 'lawware_editor_service' | 'lawware_admin_service';
 
 // A pool credential must never own the schema or inherit an owner role.
 export async function assertRuntimeRole(client: pg.PoolClient, required: RuntimeRole): Promise<void> {

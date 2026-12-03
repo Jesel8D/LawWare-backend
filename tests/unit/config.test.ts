@@ -23,4 +23,10 @@ describe('configuration', () => {
     expect(config.auth?.issuer).toBe('https://example.auth0.invalid/');
     expect(config.corsOrigins).toEqual(['http://localhost:3000']);
   });
+  it('requires a separate grading login on the application database', () => {
+    const config=loadConfig({APP_DATABASE_URL:'postgresql://app@localhost/lawware',GRADING_DATABASE_URL:'postgresql://grader@localhost/lawware'});
+    expect(config.gradingDatabaseUrl).toBe('postgresql://grader@localhost/lawware');
+    expect(()=>loadConfig({APP_DATABASE_URL:'postgresql://app@localhost/lawware',GRADING_DATABASE_URL:'postgresql://app@localhost/lawware'})).toThrow();
+    expect(()=>loadConfig({GRADING_DATABASE_URL:'postgresql://grader@localhost/lawware'})).toThrow();
+  });
 });
